@@ -78,8 +78,10 @@ function cleanupMockBrowser() {
 }
 
 test('resolveGaMeasurementId accepts valid G- IDs and rejects GTM- IDs', () => {
-  assert.equal(resolveGaMeasurementId(undefined), DEFAULT_GA_MEASUREMENT_ID)
-  assert.equal(resolveGaMeasurementId('G-TXQ580DX7M'), 'G-TXQ580DX7M')
+  assert.equal(DEFAULT_GA_MEASUREMENT_ID, 'G-1CRZD9PPLZ')
+  assert.equal(resolveGaMeasurementId(undefined), 'G-1CRZD9PPLZ')
+  assert.equal(resolveGaMeasurementId('G-1CRZD9PPLZ'), 'G-1CRZD9PPLZ')
+  assert.equal(resolveGaMeasurementId('  G-1CRZD9PPLZ  '), 'G-1CRZD9PPLZ')
   assert.equal(resolveGaMeasurementId('G-ABCDEF1234'), 'G-ABCDEF1234')
   // Never mistake a GTM container ID for a GA4 Measurement ID
   assert.equal(resolveGaMeasurementId('GTM-N4XKV74N'), DEFAULT_GA_MEASUREMENT_ID)
@@ -216,16 +218,16 @@ test('ensureGaConfiguredOnPublicEntry never double-configures GA4', () => {
   try {
     // Already configured by root <head> tag -> guaranteed no-op
     mockWindow.__mgGa4Configured = true
-    assert.equal(ensureGaConfiguredOnPublicEntry('G-TXQ580DX7M'), false)
+    assert.equal(ensureGaConfiguredOnPublicEntry('G-1CRZD9PPLZ'), false)
     assert.equal(gtagCalls.length, 0)
 
     // Entering public page after starting on /admin -> configures exactly once
     mockWindow.__mgGa4Configured = false
-    assert.equal(ensureGaConfiguredOnPublicEntry('G-TXQ580DX7M'), true)
-    assert.equal(ensureGaConfiguredOnPublicEntry('G-TXQ580DX7M'), false)
+    assert.equal(ensureGaConfiguredOnPublicEntry('G-1CRZD9PPLZ'), true)
+    assert.equal(ensureGaConfiguredOnPublicEntry('G-1CRZD9PPLZ'), false)
     assert.equal(gtagCalls.length, 2)
     assert.equal(gtagCalls[0][0], 'js')
-    assert.deepEqual(gtagCalls[1], ['config', 'G-TXQ580DX7M'])
+    assert.deepEqual(gtagCalls[1], ['config', 'G-1CRZD9PPLZ'])
   } finally {
     cleanupMockBrowser()
   }

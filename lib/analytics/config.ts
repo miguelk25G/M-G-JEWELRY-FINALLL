@@ -1,18 +1,20 @@
 /**
  * Google Analytics 4 configuration for M&G Jewelry (https://www.mngjewelry.com).
  *
- * Verified tag mapping (confirmed against Google Tag servers):
- * - Google tag container ID shown during setup: GTM-N4XKV74N
- * - Connected GA4 Web Stream Measurement ID:    G-TXQ580DX7M
+ * Production GA4 Web Data Stream configuration:
+ * - Account ID:     416986782
+ * - Property ID:    565399106
+ * - Stream ID:      16394320057
+ * - Measurement ID: G-1CRZD9PPLZ
  *
- * Both `gtag/js?id=G-TXQ580DX7M` and `gtag/js?id=GTM-N4XKV74N` resolve to the
- * exact same Google tag resource targeting GA4 destination `G-TXQ580DX7M`.
  * We load ONLY the single GA4 Measurement ID via the official `gtag.js` snippet
- * so there is never a duplicate tag installation.
+ * so there is never a duplicate tag or container installation.
  */
 
-export const DEFAULT_GA_MEASUREMENT_ID = 'G-TXQ580DX7M' as const
-export const LINKED_GOOGLE_TAG_ID = 'GTM-N4XKV74N' as const
+export const DEFAULT_GA_MEASUREMENT_ID = 'G-1CRZD9PPLZ' as const
+export const GA4_ACCOUNT_ID = '416986782' as const
+export const GA4_PROPERTY_ID = '565399106' as const
+export const GA4_STREAM_ID = '16394320057' as const
 
 export const ANALYTICS_CONSENT_STORAGE_KEY = 'mg_analytics_consent' as const
 export const ANALYTICS_CONSENT_COOKIE_NAME = 'mg_analytics_consent' as const

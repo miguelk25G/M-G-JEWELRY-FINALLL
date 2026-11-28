@@ -15,12 +15,11 @@ import {
  * `gtag/js` can never race ahead of consent defaults.
  *
  * SPA navigation support (Next.js App Router):
- * Verified directly on `G-TXQ580DX7M` (linked to Google tag `GTM-N4XKV74N`):
- * GA4 Enhanced Measurement has `vtp_historyEvents: true` enabled, so GA4
- * automatically tracks `history.pushState`, `replaceState`, and `popstate`
- * route transitions without a full page reload. We deliberately do NOT fire
- * an additional manual `usePathname()` `page_view` event so there are zero
- * duplicate `page_view` hits.
+ * Configured for GA4 Web Stream `G-1CRZD9PPLZ` (Stream ID `16394320057`).
+ * GA4 Enhanced Measurement tracks `history.pushState`, `replaceState`, and
+ * `popstate` route transitions automatically without a full page reload.
+ * We deliberately do NOT fire an additional manual `usePathname()` `page_view`
+ * event so there are zero duplicate `page_view` hits.
  */
 export function GoogleAnalyticsHead() {
   if (!isGaEnabledForEnvironment()) {
