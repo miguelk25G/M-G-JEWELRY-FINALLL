@@ -8,6 +8,7 @@ import { Separator } from '@/components/ui/separator'
 import { useCartStore } from '@/lib/store/cart-store'
 import { useTranslation } from '@/i18n/locale-context'
 import { formatPrice } from '@/lib/format'
+import { trackPurchase } from '@/lib/analytics/ga4'
 
 interface OrderData {
   id: string
@@ -40,12 +41,43 @@ export function CheckoutSuccessContent({
   const { t, locale } = useTranslation()
   const { clearCart } = useCartStore()
 
-  // Crucial: Clear cart ONLY after verified payment confirmation from Stripe
+  // Crucial: Clear cart and emit GA4 purchase ONLY after verified payment confirmation from Stripe.
+  // Analytics is strictly non-blocking, deduplicated by orderNumber, and sends zero customer PII.
   useEffect(() => {
-    if (order) {
-      clearCart()
+    if (!order || error) return
+
+    clearCart()
+
+    try {
+      const analyticsItems = (order.items || []).map((it: any) => {
+        let opts: Record<string, any> = {}
+        try {
+          if (it.options) opts = JSON.parse(it.options)
+        } catch {
+          opts = {}
+        }
+        return {
+          item_id: String(opts.sku || it.productId || it.id),
+          item_name: String(it.name),
+          ...(it.size ? { item_variant: String(it.size) } : {}),
+          price: Number(it.price),
+          quantity: Number(it.quantity) || 1,
+        }
+      })
+
+      trackPurchase({
+        verifiedPayment: true,
+        transaction_id: order.orderNumber,
+        value: Number(order.total),
+        tax: Number(order.tax || 0),
+        shipping: Number(order.shipping || 0),
+        currency: 'USD',
+        items: analyticsItems,
+      })
+    } catch {
+      // Analytics failures must never block order confirmation UX
     }
-  }, [order, clearCart])
+  }, [order, error, clearCart])
 
   if (error || !order) {
     return (

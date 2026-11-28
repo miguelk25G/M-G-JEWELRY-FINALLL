@@ -6,6 +6,11 @@ import {
   parseCatalogMetadata,
   serializeCatalogMetadata,
 } from './inventory'
+import {
+  isPrismaOrDatabaseError,
+  probeProductVariantTable,
+  probeSiteSettingsTable,
+} from './db-errors'
 
 export function validateSize(product: any, size?: string, variantId?: string) {
   if (Array.isArray(product?.variants) && product.variants.length > 0) {
@@ -100,104 +105,118 @@ export function createPaymentService(db: any, stripe: any) {
     }
   }
 
-  async function shouldRestockItem(tx: any, item: any): Promise<boolean> {
+  interface RestockCapabilities {
+    hasProductVariantTable: boolean
+    hasSiteSettingsTable: boolean
+  }
+
+  async function probeRestockCapabilities(): Promise<RestockCapabilities> {
+    const [hasProductVariantTable, hasSiteSettingsTable] = await Promise.all([
+      probeProductVariantTable(db),
+      probeSiteSettingsTable(db),
+    ])
+    return { hasProductVariantTable, hasSiteSettingsTable }
+  }
+
+  async function shouldRestockItem(tx: any, item: any, caps: RestockCapabilities): Promise<boolean> {
     if (!item || !item.productId) return false
     const opts = parseItemOptions(item)
     if (opts.stockMode === 'unlimited') return false
 
-    if (opts.variantId && tx.productVariant && typeof tx.productVariant.findUnique === 'function') {
-      try {
-        const currentVariant = await tx.productVariant.findUnique({ where: { id: opts.variantId } })
-        if (currentVariant && typeof currentVariant.inventoryQty === 'number' && currentVariant.inventoryQty < 0) {
-          return false
-        }
-        if (currentVariant) return true
-      } catch {
-        // Fallback if table not migrated
+    if (
+      opts.variantId &&
+      caps.hasProductVariantTable &&
+      tx.productVariant &&
+      typeof tx.productVariant.findUnique === 'function'
+    ) {
+      const currentVariant = await tx.productVariant.findUnique({ where: { id: opts.variantId } })
+      if (currentVariant && typeof currentVariant.inventoryQty === 'number' && currentVariant.inventoryQty < 0) {
+        return false
       }
+      if (currentVariant) return true
     }
 
     if (tx.product && typeof tx.product.findUnique === 'function') {
-      try {
-        const currentProduct = await tx.product.findUnique({ where: { id: item.productId } })
-        if (!opts.variantId && currentProduct && typeof currentProduct.inventoryQty === 'number' && currentProduct.inventoryQty < 0) {
-          return false
-        }
-      } catch {
-        // Fallback to standard update if findUnique is not supported in mock
+      const currentProduct = await tx.product.findUnique({ where: { id: item.productId } })
+      if (!opts.variantId && currentProduct && typeof currentProduct.inventoryQty === 'number' && currentProduct.inventoryQty < 0) {
+        return false
       }
     }
     return true
   }
 
-  async function restockOrderItem(tx: any, item: any) {
-    if (!(await shouldRestockItem(tx, item))) return
+  async function restockOrderItem(tx: any, item: any, caps: RestockCapabilities) {
+    if (!(await shouldRestockItem(tx, item, caps))) return
     const opts = parseItemOptions(item)
 
     if (opts.variantId) {
       let updatedVariantInTable = false
-      if (tx.productVariant && typeof tx.productVariant.updateMany === 'function') {
-        try {
-          const res = await tx.productVariant.updateMany({
-            where: { id: opts.variantId, inventoryQty: { gte: 0 } },
-            data: { inventoryQty: { increment: item.quantity } },
-          })
-          updatedVariantInTable = res.count > 0
-        } catch {
-          // Ignore if table not migrated
-        }
+      if (
+        caps.hasProductVariantTable &&
+        tx.productVariant &&
+        typeof tx.productVariant.updateMany === 'function'
+      ) {
+        const res = await tx.productVariant.updateMany({
+          where: { id: opts.variantId, inventoryQty: { gte: 0 } },
+          data: { inventoryQty: { increment: item.quantity } },
+        })
+        updatedVariantInTable = res.count > 0
       }
 
-      // Sync CatalogMetadataStore in SiteSettings if present
-      if (tx.siteSettings && typeof tx.siteSettings.findUnique === 'function' && typeof tx.siteSettings.upsert === 'function') {
-        try {
-          const row = await tx.siteSettings.findUnique({ where: { id: CATALOG_METADATA_SETTINGS_ID } })
-          const metaStore = parseCatalogMetadata(row?.shippingInfo)
-          const prodMeta = metaStore.products[item.productId]
-          if (prodMeta && Array.isArray(prodMeta.variants)) {
-            prodMeta.variants = prodMeta.variants.map((v: any) => {
-              if (v.id === opts.variantId && typeof v.inventoryQty === 'number' && v.inventoryQty >= 0) {
-                return { ...v, inventoryQty: v.inventoryQty + item.quantity }
-              }
-              return v
-            })
-            const serialized = serializeCatalogMetadata(metaStore)
-            await tx.siteSettings.upsert({
-              where: { id: CATALOG_METADATA_SETTINGS_ID },
-              update: { shippingInfo: serialized },
-              create: {
-                id: CATALOG_METADATA_SETTINGS_ID,
-                siteName: 'M&G Jewelry Catalog Metadata',
-                shippingInfo: serialized,
-              },
-            })
-            if (tx.product && typeof tx.product.update === 'function') {
-              const agg = computeAggregateProductStateFromVariants(prodMeta.variants)
-              await tx.product.update({
-                where: { id: item.productId },
-                data: { inventoryQty: agg.inventoryQty },
-              })
-              return
+      // Sync CatalogMetadataStore in SiteSettings if present (table probed outside tx)
+      if (
+        caps.hasSiteSettingsTable &&
+        tx.siteSettings &&
+        typeof tx.siteSettings.findUnique === 'function' &&
+        typeof tx.siteSettings.upsert === 'function'
+      ) {
+        const row = await tx.siteSettings.findUnique({ where: { id: CATALOG_METADATA_SETTINGS_ID } })
+        const metaStore = parseCatalogMetadata(row?.shippingInfo)
+        const prodMeta = metaStore.products[item.productId]
+        if (prodMeta && Array.isArray(prodMeta.variants)) {
+          prodMeta.variants = prodMeta.variants.map((v: any) => {
+            if (v.id === opts.variantId && typeof v.inventoryQty === 'number' && v.inventoryQty >= 0) {
+              return { ...v, inventoryQty: v.inventoryQty + item.quantity }
             }
-          }
-        } catch {
-          // Ignore metadata sync error
-        }
-      }
-
-      if (updatedVariantInTable && tx.productVariant && typeof tx.productVariant.findMany === 'function' && tx.product && typeof tx.product.update === 'function') {
-        try {
-          const allVars = await tx.productVariant.findMany({ where: { productId: item.productId } })
-          if (Array.isArray(allVars) && allVars.length > 0) {
-            const agg = computeAggregateProductStateFromVariants(allVars as any)
+            return v
+          })
+          const serialized = serializeCatalogMetadata(metaStore)
+          await tx.siteSettings.upsert({
+            where: { id: CATALOG_METADATA_SETTINGS_ID },
+            update: { shippingInfo: serialized },
+            create: {
+              id: CATALOG_METADATA_SETTINGS_ID,
+              siteName: 'M&G Jewelry Catalog Metadata',
+              shippingInfo: serialized,
+            },
+          })
+          if (tx.product && typeof tx.product.update === 'function') {
+            const agg = computeAggregateProductStateFromVariants(prodMeta.variants)
             await tx.product.update({
               where: { id: item.productId },
               data: { inventoryQty: agg.inventoryQty },
             })
             return
           }
-        } catch {
-          // Fallback
+        }
+      }
+
+      if (
+        updatedVariantInTable &&
+        caps.hasProductVariantTable &&
+        tx.productVariant &&
+        typeof tx.productVariant.findMany === 'function' &&
+        tx.product &&
+        typeof tx.product.update === 'function'
+      ) {
+        const allVars = await tx.productVariant.findMany({ where: { productId: item.productId } })
+        if (Array.isArray(allVars) && allVars.length > 0) {
+          const agg = computeAggregateProductStateFromVariants(allVars as any)
+          await tx.product.update({
+            where: { id: item.productId },
+            data: { inventoryQty: agg.inventoryQty },
+          })
+          return
         }
       }
     }
@@ -208,7 +227,7 @@ export function createPaymentService(db: any, stripe: any) {
     })
   }
 
-  async function release(tx: any, order: any, reason?: string) {
+  async function release(tx: any, order: any, reason?: string, caps: RestockCapabilities = { hasProductVariantTable: false, hasSiteSettingsTable: false }) {
     const data: any = { reservationStatus: 'released', paymentStatus: 'failed', status: 'cancelled' }
     if (reason) data.notes = reason
     const changed = await tx.order.updateMany({
@@ -217,12 +236,18 @@ export function createPaymentService(db: any, stripe: any) {
     })
     if (!changed.count) return { released: false, count: 0 }
     for (const item of order.items) {
-      await restockOrderItem(tx, item)
+      await restockOrderItem(tx, item, caps)
     }
     await tx.transaction.updateMany({ where: { orderId: order.id, provider: 'stripe', status: 'pending' }, data: { status: 'failed' } })
     return { released: true, count: changed.count }
   }
-  async function applySession(tx: any, session: any, releaseAllowed = false, reason?: string) {
+  async function applySession(
+    tx: any,
+    session: any,
+    releaseAllowed = false,
+    reason?: string,
+    caps: RestockCapabilities = { hasProductVariantTable: false, hasSiteSettingsTable: false }
+  ) {
     const order = await tx.order.findUnique({ where: { stripeSessionId: session.id }, include: { items: true } })
     assertSession(order, session)
     const paid = session.payment_status === 'paid' || (session.payment_status === 'no_payment_required' && session.amount_total === 0)
@@ -327,7 +352,7 @@ export function createPaymentService(db: any, stripe: any) {
         }
       }
     } else if (releaseAllowed) {
-      await release(tx, order, reason)
+      await release(tx, order, reason, caps)
     }
   }
   async function processEvent(event: any) {
@@ -345,6 +370,7 @@ export function createPaymentService(db: any, stripe: any) {
       const intent = id ? await stripe.paymentIntents.retrieve(id) : null
       asyncFailed = intent?.status === 'requires_payment_method' || intent?.status === 'canceled'
     }
+    const caps = await probeRestockCapabilities()
     try {
       await atomic(async (tx) => {
         if (await tx.stripeEvent.findUnique({ where: { id: event.id } })) return
@@ -374,7 +400,7 @@ export function createPaymentService(db: any, stripe: any) {
           const reason = asyncFailed
             ? 'Pago asíncrono fallido o rechazado'
             : (session.status === 'expired' ? 'Sesión de Stripe expirada por inactividad' : undefined)
-          await applySession(tx, session, releaseAllowed, reason)
+          await applySession(tx, session, releaseAllowed, reason, caps)
         } else if (charge) {
           const intentId = typeof charge.payment_intent === 'string' ? charge.payment_intent : charge.payment_intent?.id
           if (!intentId) throw new Error('Refund missing payment intent')
@@ -396,7 +422,8 @@ export function createPaymentService(db: any, stripe: any) {
   }
   async function reconcile(sessionId: string) {
     const session = await stripe.checkout.sessions.retrieve(sessionId)
-    await atomic(tx => applySession(tx, session, session.status === 'expired', 'Cancelación voluntaria por el cliente'))
+    const caps = await probeRestockCapabilities()
+    await atomic(tx => applySession(tx, session, session.status === 'expired', 'Cancelación voluntaria por el cliente', caps))
   }
   async function cancel(sessionId: string) {
     const order = await db.order.findUnique({ where: { stripeSessionId: sessionId } })
@@ -406,20 +433,23 @@ export function createPaymentService(db: any, stripe: any) {
       try { session = await stripe.checkout.sessions.expire(sessionId) }
       catch { session = await stripe.checkout.sessions.retrieve(sessionId) }
     }
-    await atomic(tx => applySession(tx, session, session.status === 'expired', 'Cancelación voluntaria por el cliente'))
+    const caps = await probeRestockCapabilities()
+    await atomic(tx => applySession(tx, session, session.status === 'expired', 'Cancelación voluntaria por el cliente', caps))
     if (session.status !== 'expired') throw new Error('Payment completed or still processing. Reservation retained.')
   }
   async function releaseReservation(orderId: string, reason?: string) {
+    const caps = await probeRestockCapabilities()
     return await atomic(async (tx) => {
       const order = await tx.order.findUnique({ where: { id: orderId }, include: { items: true } })
       if (!order) return { released: false, count: 0 }
-      return await release(tx, order, reason)
+      return await release(tx, order, reason, caps)
     })
   }
   async function recoverOrphanSession(orderId: string, sessionOrId: any) {
     const session = typeof sessionOrId === 'string'
       ? await stripe.checkout.sessions.retrieve(sessionOrId)
       : sessionOrId
+    const caps = await probeRestockCapabilities()
 
     return await atomic(async (tx) => {
       const order = await tx.order.findUnique({
@@ -479,7 +509,7 @@ export function createPaymentService(db: any, stripe: any) {
 
       if (isPaid) {
         try {
-          await applySession(tx, session, false)
+          await applySession(tx, session, false, undefined, caps)
           return {
             success: true,
             status: 'paid',
@@ -492,6 +522,10 @@ export function createPaymentService(db: any, stripe: any) {
           }
         } catch (reconcileErr: any) {
           console.error(`[Orphan Recovery] Reconciliation failed for order ${order.id}:`, reconcileErr?.message || reconcileErr)
+          if (isPrismaOrDatabaseError(reconcileErr)) {
+            // Do not execute any further queries inside an aborted PostgreSQL transaction (25P02)
+            throw reconcileErr
+          }
           await tx.order.update({
             where: { id: order.id },
             data: {
@@ -521,7 +555,7 @@ export function createPaymentService(db: any, stripe: any) {
       }
 
       if (session.status === 'expired') {
-        await release(tx, order, 'Sesión huérfana vinculada pero ya expirada')
+        await release(tx, order, 'Sesión huérfana vinculada pero ya expirada', caps)
         return {
           success: false,
           status: 'expired',
@@ -671,11 +705,12 @@ export function createPaymentService(db: any, stripe: any) {
   }
 
   async function restockOrderInventory(orderId: string, reason?: string) {
+    const caps = await probeRestockCapabilities()
     return await atomic(async (tx) => {
       const order = await tx.order.findUnique({ where: { id: orderId }, include: { items: true } })
       if (!order) throw new Error('Order not found.')
       if (order.reservationStatus === 'reserved' && order.paymentStatus === 'pending') {
-        return await release(tx, order, reason || 'Inventario liberado tras cancelación')
+        return await release(tx, order, reason || 'Inventario liberado tras cancelación', caps)
       }
       if (order.reservationStatus !== 'consumed') {
         return { restocked: false, count: 0, reason: 'Order does not have consumed inventory to restock.' }
@@ -689,7 +724,7 @@ export function createPaymentService(db: any, stripe: any) {
       })
       if (!changed.count) return { restocked: false, count: 0 }
       for (const item of order.items) {
-        await restockOrderItem(tx, item)
+        await restockOrderItem(tx, item, caps)
       }
       return { restocked: true, count: changed.count }
     })

@@ -36,12 +36,23 @@ if (isPreview) {
   console.log('[build] Vercel Preview detected: validating mg-database-test connection before schema push or write tests.');
   run(process.execPath, [path.join(__dirname, 'validate-test-db.js')]);
   run(process.execPath, [withEnv, 'prisma', 'db', 'push']);
-  run(process.execPath, ['--import', 'tsx', '--test', path.join(__dirname, 'test-payments.ts'), path.join(__dirname, 'test-payments-postgres.ts'), path.join(__dirname, 'test-white-glove.ts'), path.join(__dirname, 'test-best-sellers.ts')]);
+  run(process.execPath, ['--import', 'tsx', '--test', path.join(__dirname, 'test-payments.ts'), path.join(__dirname, 'test-payments-postgres.ts'), path.join(__dirname, 'test-white-glove.ts'), path.join(__dirname, 'test-best-sellers.ts'), path.join(__dirname, 'test-analytics.ts'), path.join(__dirname, 'test-checkout-transactions.ts')]);
   run(process.execPath, ['--import', 'tsx', path.join(__dirname, 'test-checkout-flows.js')]);
 } else if (isProduction) {
-  // 3. In Production: strictly skip prisma db push to protect production database integrity
+  // 3. In Production: strictly skip prisma db push to protect production database integrity.
+  // Optionally apply strictly additive, idempotent SQL migrations when explicitly enabled,
+  // and ALWAYS verify required tables/columns exist before compiling & promoting production traffic.
   console.log('[build] Vercel Production detected: prisma db push is intentionally SKIPPED to protect production database.');
-  console.log('[build] Apply schema changes safely via "pnpm db:migrate" using prisma/production-migration.sql after taking a database backup.');
+  if (process.env.AUTO_APPLY_PRODUCTION_MIGRATION === 'true') {
+    console.log('[build] AUTO_APPLY_PRODUCTION_MIGRATION=true: applying strictly additive, idempotent prisma/production-migration.sql...');
+    run(process.execPath, [withEnv, 'prisma', 'db', 'execute', '--file', path.join(__dirname, '..', 'prisma', 'production-migration.sql'), '--schema', path.join(__dirname, '..', 'prisma', 'schema.prisma')]);
+  } else {
+    console.log('[build] Apply schema changes safely via "pnpm db:migrate" using prisma/production-migration.sql after taking a database backup (or set AUTO_APPLY_PRODUCTION_MIGRATION=true).');
+  }
+  if (process.env.SKIP_PRODUCTION_SCHEMA_CHECK !== 'true') {
+    console.log('[build] Verifying required PostgreSQL tables, columns, and indexes before Next.js production build...');
+    run(process.execPath, [withEnv, 'node', path.join(__dirname, 'verify-db-schema.js')]);
+  }
 } else {
   console.log('[build] Local/development build detected: prisma db push is not auto-executed during build.');
 }

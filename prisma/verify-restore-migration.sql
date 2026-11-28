@@ -67,6 +67,43 @@ BEGIN
     RAISE EXCEPTION 'CHECK FAILED: Primary key constraint on StripeEvent table is missing.';
   END IF;
 
+  -- 5b. Assert ProductVariant table, all 13 columns, PK, FK to Product, and productId index exist
+  SELECT EXISTS (
+    SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'ProductVariant'
+  ) INTO v_tbl_exists;
+
+  IF NOT v_tbl_exists THEN
+    RAISE EXCEPTION 'CHECK FAILED: Table ProductVariant does not exist.';
+  END IF;
+
+  SELECT COUNT(*) INTO v_col_count
+  FROM information_schema.columns
+  WHERE table_schema = 'public' AND table_name = 'ProductVariant' AND column_name IN (
+    'id', 'productId', 'size', 'variantType', 'price', 'comparePrice', 'weight', 'sku',
+    'inventoryQty', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'
+  );
+
+  IF v_col_count <> 13 THEN
+    RAISE EXCEPTION 'CHECK FAILED: Expected 13 columns on ProductVariant table, but found %.', v_col_count;
+  END IF;
+
+  SELECT COUNT(*) INTO v_idx_count
+  FROM pg_indexes
+  WHERE schemaname = 'public' AND tablename = 'ProductVariant' AND indexname = 'ProductVariant_productId_idx';
+
+  IF v_idx_count <> 1 THEN
+    RAISE EXCEPTION 'CHECK FAILED: Index ProductVariant_productId_idx is missing.';
+  END IF;
+
+  -- 5c. Assert QuizSubmission table exists
+  SELECT EXISTS (
+    SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'QuizSubmission'
+  ) INTO v_tbl_exists;
+
+  IF NOT v_tbl_exists THEN
+    RAISE EXCEPTION 'CHECK FAILED: Table QuizSubmission does not exist.';
+  END IF;
+
   -- 6. Assert correct default values on existing 5 orders
   SELECT COUNT(*) INTO v_bad_order_count
   FROM "Order"

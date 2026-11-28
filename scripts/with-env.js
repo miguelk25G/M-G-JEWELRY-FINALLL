@@ -46,6 +46,17 @@ function resolveDatabaseEnv() {
     process.env.DATABASE_URL = testDbUrl || testUrl;
 
     console.log('[with-env] Vercel Preview detected: Routing Prisma strictly to mg-database-test using TEST_* variables.');
+  } else {
+    // Non-preview (Production / local): keep PRISMA_DATABASE_URL and POSTGRES_URL aligned if only DATABASE_URL is configured
+    const fallbackUrl =
+      process.env.PRISMA_DATABASE_URL ||
+      process.env.POSTGRES_URL ||
+      process.env.DATABASE_URL;
+    if (fallbackUrl) {
+      if (!process.env.PRISMA_DATABASE_URL) process.env.PRISMA_DATABASE_URL = fallbackUrl;
+      if (!process.env.POSTGRES_URL) process.env.POSTGRES_URL = process.env.DATABASE_URL || fallbackUrl;
+      if (!process.env.DATABASE_URL) process.env.DATABASE_URL = fallbackUrl;
+    }
   }
 }
 
@@ -78,6 +89,8 @@ if (cmd === 'prisma') {
   } else {
     useShell = true;
   }
+} else if (cmd === 'node') {
+  cmd = process.execPath;
 } else if (cmd === 'next') {
   const localNextEntry = path.join(__dirname, '..', 'node_modules', 'next', 'dist', 'bin', 'next');
   if (fs.existsSync(localNextEntry)) {

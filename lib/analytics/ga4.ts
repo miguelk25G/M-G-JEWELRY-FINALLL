@@ -106,8 +106,12 @@ export function trackEvent(
   if (!eventName || !canSendAnalyticsEvent()) {
     return false
   }
-  window.gtag!('event', eventName, params ?? {})
-  return true
+  try {
+    window.gtag!('event', eventName, params ?? {})
+    return true
+  } catch {
+    return false
+  }
 }
 
 /**
@@ -241,7 +245,11 @@ export function ensureGaConfiguredOnPublicEntry(
   if (typeof window.gtag !== 'function') return false
 
   window.__mgGa4Configured = true
-  window.gtag('js', new Date())
-  window.gtag('config', measurementId)
-  return true
+  try {
+    window.gtag('js', new Date())
+    window.gtag('config', measurementId)
+    return true
+  } catch {
+    return false
+  }
 }

@@ -4,19 +4,15 @@ import { db } from "@/lib/db"
 import { getStripe } from "@/lib/stripe"
 import { calculateOrderTotals, isTexasAddress, isUsAddress } from "@/lib/config/pricing"
 import Stripe from "stripe"
-import { createPaymentService, assertSession, validateSize } from "@/lib/payments"
+import { createPaymentService, assertSession } from "@/lib/payments"
 import { createAdminProductService } from "@/lib/admin-products"
+import { reserveCheckoutInventoryAndCreateOrder } from "@/lib/checkout-reservation"
+import { formatSafeServerErrorLog, sanitizeCustomerCheckoutError } from "@/lib/db-errors"
 import {
-  CATALOG_METADATA_SETTINGS_ID,
   type ProductVariantRecord,
   type VariantType,
-  coerceVariantRecord,
-  computeAggregateProductStateFromVariants,
   isUnlimitedStock,
-  normalizeVariantType,
-  parseCatalogMetadata,
   resolveProductVariant,
-  serializeCatalogMetadata,
 } from "@/lib/inventory"
 
 export interface CartItemInput {
@@ -352,376 +348,15 @@ export async function createStripeCheckoutSession(formData: FormData, cartItems:
     }
 
     // 3. Database validation & transactional inventory reservation
-    // To prevent race conditions where two concurrent buyers try to buy the last unit,
-    // we atomically decrement inventoryQty inside db.$transaction with a conditional filter `inventoryQty >= requestedQty`.
-    const reservationResult = await db.$transaction(async (tx: any) => {
-      const productIds = cartItems.map((item) => item.productId)
-      const dbProducts = await tx.product.findMany({
-        where: { id: { in: productIds } },
-      })
-
-      const productMap = new Map<string, any>(dbProducts.map((p: any) => [p.id, p]))
-
-      // Verify each item
-      const verifiedItems: {
-        product: typeof dbProducts[0]
-        variantId?: string
-        variantType?: string
-        sku?: string
-        weight?: number | null
-        comparePrice?: number | null
-        quantity: number
-        size?: string
-        unitPrice: number
-        stockMode: "limited" | "unlimited"
-      }[] = []
-
-      let rawSubtotal = 0
-
-      // Load extended catalog metadata and relational variants inside the transaction
-      let metaStore = { lowStockThreshold: 3, products: {} as Record<string, any> }
-      let metaStoreModified = false
-      if (tx.siteSettings && typeof tx.siteSettings.findUnique === "function") {
-        try {
-          const metaRow = await tx.siteSettings.findUnique({
-            where: { id: CATALOG_METADATA_SETTINGS_ID },
-          })
-          metaStore = parseCatalogMetadata(metaRow?.shippingInfo)
-        } catch {
-          // Ignore if siteSettings not available in mock
-        }
-      }
-
-      const dbVariantsByProduct = new Map<string, ProductVariantRecord[]>()
-      if (tx.productVariant && typeof tx.productVariant.findMany === "function") {
-        try {
-          const allDbVars = await tx.productVariant.findMany({
-            where: { productId: { in: productIds } },
-            orderBy: { sortOrder: "asc" },
-          })
-          if (Array.isArray(allDbVars)) {
-            for (const row of allDbVars) {
-              const list = dbVariantsByProduct.get(row.productId) || []
-              list.push(coerceVariantRecord(row, list.length, row.variantType || "length"))
-              dbVariantsByProduct.set(row.productId, list)
-            }
-          }
-        } catch {
-          // Fallback to metaStore if table not yet migrated
-        }
-      }
-
-      for (const item of cartItems) {
-        const product = productMap.get(item.productId)
-        if (!product || !product.isActive) {
-          throw new Error(`El producto seleccionado ya no está disponible.`)
-        }
-
-        const prodMeta = metaStore.products[product.id] || {}
-        const dbVars = dbVariantsByProduct.get(product.id) || []
-        const metaVars =
-          prodMeta.hasVariants && Array.isArray(prodMeta.variants)
-            ? prodMeta.variants.map((v: any, idx: number) =>
-                coerceVariantRecord(v, idx, normalizeVariantType(prodMeta.variantType))
-              )
-            : []
-        const productVariants = dbVars.length > 0 ? dbVars : metaVars
-        const hasStructuredVariants = Boolean(
-          dbVars.length > 0 || (prodMeta.hasVariants && metaVars.length > 0)
-        )
-
-        if (hasStructuredVariants) {
-          const matchedVariant = resolveProductVariant(
-            productVariants,
-            { variantId: item.variantId, size: item.size },
-            true
-          )
-          if (!matchedVariant || !matchedVariant.isActive) {
-            const errWithMeta: any = new Error(
-              `Por favor selecciona una talla o longitud disponible para "${product.name}".`
-            )
-            errWithMeta.incompatibleProductId = product.id
-            errWithMeta.incompatibleCartItemId = item.id
-            throw errWithMeta
-          }
-          if (
-            item.size &&
-            matchedVariant.size.trim().toLowerCase() !== String(item.size).trim().toLowerCase()
-          ) {
-            throw new Error(
-              `La talla o longitud "${item.size}" no coincide con la variante seleccionada para "${product.name}".`
-            )
-          }
-
-          const unitPrice = matchedVariant.price
-          if (
-            product.currency.toUpperCase() !== "USD" ||
-            !Number.isFinite(unitPrice) ||
-            unitPrice <= 0
-          ) {
-            throw new Error("Invalid variant price or currency")
-          }
-
-          const isUnlimited = isUnlimitedStock(matchedVariant.inventoryQty)
-
-          if (isUnlimited) {
-            if (dbVars.length > 0 && tx.productVariant?.findFirst) {
-              const unlimVar = await tx.productVariant.findFirst({
-                where: {
-                  id: matchedVariant.id,
-                  productId: product.id,
-                  isActive: true,
-                  inventoryQty: { lt: 0 },
-                },
-              })
-              if (!unlimVar) {
-                throw new Error(
-                  `La variante "${matchedVariant.size}" de "${product.name}" ya no está disponible.`
-                )
-              }
-            }
-          } else {
-            // Limited stock mode for this variant: atomically decrement variant stock
-            if (dbVars.length > 0 && tx.productVariant?.updateMany) {
-              const varUpdate = await tx.productVariant.updateMany({
-                where: {
-                  id: matchedVariant.id,
-                  productId: product.id,
-                  isActive: true,
-                  inventoryQty: { gte: item.quantity },
-                },
-                data: {
-                  inventoryQty: { decrement: item.quantity },
-                },
-              })
-              if (varUpdate.count === 0) {
-                const latestVar = tx.productVariant.findUnique
-                  ? await tx.productVariant.findUnique({ where: { id: matchedVariant.id } })
-                  : null
-                const availQty =
-                  latestVar && latestVar.inventoryQty >= 0 ? latestVar.inventoryQty : 0
-                throw new Error(
-                  `No hay inventario suficiente para "${product.name} (${matchedVariant.size})". (Disponibles: ${availQty})`
-                )
-              }
-            } else {
-              if (matchedVariant.inventoryQty < item.quantity) {
-                const availQty = Math.max(0, matchedVariant.inventoryQty)
-                throw new Error(
-                  `No hay inventario suficiente para "${product.name} (${matchedVariant.size})". (Disponibles: ${availQty})`
-                )
-              }
-            }
-
-            // Update in-memory variant stock for subsequent items in the same cart and sync metadata + parent product
-            matchedVariant.inventoryQty -= item.quantity
-            if (prodMeta && Array.isArray(prodMeta.variants)) {
-              prodMeta.variants = prodMeta.variants.map((v: any) =>
-                v.id === matchedVariant.id
-                  ? { ...v, inventoryQty: matchedVariant.inventoryQty }
-                  : v
-              )
-              metaStoreModified = true
-            }
-            const agg = computeAggregateProductStateFromVariants(productVariants)
-            await tx.product.update({
-              where: { id: product.id },
-              data: { inventoryQty: agg.inventoryQty },
-            })
-          }
-
-          rawSubtotal += unitPrice * item.quantity
-
-          verifiedItems.push({
-            product,
-            variantId: matchedVariant.id,
-            variantType: matchedVariant.variantType,
-            sku: matchedVariant.sku || undefined,
-            weight: matchedVariant.weight ?? null,
-            comparePrice: matchedVariant.comparePrice ?? null,
-            quantity: item.quantity,
-            size: matchedVariant.size,
-            unitPrice,
-            stockMode: isUnlimited ? "unlimited" : "limited",
-          })
-          continue
-        }
-
-        try {
-          validateSize(product, item.size)
-        } catch (sizeErr: any) {
-          const errWithMeta: any = new Error(sizeErr.message)
-          errWithMeta.incompatibleProductId = product.id
-          errWithMeta.incompatibleCartItemId = item.id
-          throw errWithMeta
-        }
-        if (product.currency.toUpperCase() !== "USD" || !Number.isFinite(product.price) || product.price <= 0) throw new Error("Invalid product price or currency")
-
-        const isUnlimited = isUnlimitedStock(product.inventoryQty)
-
-        if (isUnlimited) {
-          // Unlimited stock mode: verify product is still active and in unlimited mode without decrementing inventoryQty
-          const unlimitedActive = await tx.product.findFirst({
-            where: {
-              id: product.id,
-              isActive: true,
-              inventoryQty: { lt: 0 },
-            },
-          })
-          if (!unlimitedActive) {
-            throw new Error(`El producto "${product.name}" ya no se encuentra disponible.`)
-          }
-        } else {
-          // Limited stock mode: atomically decrement inventory with strict condition: inventoryQty >= requested quantity
-          const updateResult = await tx.product.updateMany({
-            where: {
-              id: product.id,
-              inventoryQty: { gte: item.quantity },
-              isActive: true,
-            },
-            data: {
-              inventoryQty: { decrement: item.quantity },
-            },
-          })
-
-          if (updateResult.count === 0) {
-            const latestProd = await tx.product.findUnique({ where: { id: product.id } })
-            const availQty = latestProd && latestProd.inventoryQty >= 0 ? latestProd.inventoryQty : 0
-            throw new Error(
-              `No hay inventario suficiente para "${product.name}". (Disponibles: ${availQty})`
-            )
-          }
-        }
-
-        const unitPrice = product.price
-        rawSubtotal += unitPrice * item.quantity
-
-        verifiedItems.push({
-          product,
-          sku: prodMeta.sku || undefined,
-          weight: product.weight ?? null,
-          comparePrice: product.comparePrice ?? null,
-          quantity: item.quantity,
-          size: item.size,
-          unitPrice,
-          stockMode: isUnlimited ? "unlimited" : "limited",
-        })
-      }
-
-      if (metaStoreModified && tx.siteSettings && typeof tx.siteSettings.upsert === "function") {
-        try {
-          const serialized = serializeCatalogMetadata(metaStore)
-          await tx.siteSettings.upsert({
-            where: { id: CATALOG_METADATA_SETTINGS_ID },
-            update: { shippingInfo: serialized },
-            create: {
-              id: CATALOG_METADATA_SETTINGS_ID,
-              siteName: "M&G Jewelry Catalog Metadata",
-              shippingInfo: serialized,
-            },
-          })
-        } catch {
-          // Ignore if siteSettings not available in mock
-        }
-      }
-
-      // Validate Promo / Discount code
-      let discountAmount = 0
-      let validPromoCode = ""
-
-      if (appliedPromoCode) {
-        const discountRecord = await tx.discountCode.findUnique({
-          where: { code: appliedPromoCode },
-        })
-
-        if (discountRecord && discountRecord.isActive) {
-          const isNotExpired = !discountRecord.expiresAt || new Date(discountRecord.expiresAt) > new Date()
-          const hasUsesLeft = discountRecord.maxUses === null || discountRecord.usedCount < discountRecord.maxUses
-
-          if (isNotExpired && hasUsesLeft) {
-            if (discountRecord.discountType === "percentage") {
-              discountAmount = rawSubtotal * (discountRecord.discountValue / 100)
-            } else {
-              discountAmount = Math.min(discountRecord.discountValue, rawSubtotal)
-            }
-            validPromoCode = discountRecord.code
-
-            // Increment discount code usage
-            await tx.discountCode.update({
-              where: { id: discountRecord.id },
-              data: { usedCount: { increment: 1 } },
-            })
-          }
-        }
-      }
-
-      // Calculate totals using centralized pricing config
-      const pricing = calculateOrderTotals({
-        subtotal: rawSubtotal,
-        discountAmount,
-        shippingAddress: shippingAddressObj,
-      })
-
-      // Ensure customer User record exists
-      let user = await tx.user.findUnique({ where: { email } })
-      if (!user) {
-        user = await tx.user.create({
-          data: {
-            email,
-            name: customerName,
-            role: "customer",
-          },
-        })
-      }
-
-      // Generate order number
-      const orderNumber = `MG-${Date.now().toString().slice(-6)}-${Math.floor(1000 + Math.random() * 9000)}`
-
-      // Create Order in DB
-      const order = await tx.order.create({
-        data: {
-          orderNumber,
-          customerName,
-          email,
-          phone,
-          subtotal: pricing.rawSubtotal,
-          discount: pricing.discountAmount,
-          tax: pricing.tax,
-          shipping: pricing.shipping,
-          total: pricing.total,
-          currency: "USD",
-          status: "pending",
-          reservationStatus: "reserved",
-          shippingAddress: JSON.stringify(shippingAddressObj),
-          billingAddress: JSON.stringify(shippingAddressObj),
-          notes: `Stripe Checkout pending${validPromoCode ? ` | Promo: ${validPromoCode}` : ''}`,
-          items: {
-            create: verifiedItems.map((vi) => ({
-              productId: vi.product.id,
-              name: vi.product.name,
-              quantity: vi.quantity,
-              price: vi.unitPrice,
-              size: vi.size || null,
-              options: JSON.stringify({
-                stockMode: vi.stockMode,
-                variantId: vi.variantId || null,
-                variantType: vi.variantType || null,
-                size: vi.size || null,
-                sku: vi.sku || null,
-                weight: vi.weight ?? null,
-                comparePrice: vi.comparePrice ?? null,
-              }),
-            })),
-          },
-        },
-      })
-
-      return {
-        order,
-        verifiedItems,
-        pricing,
-        validPromoCode,
-      }
+    // Probing of optional tables happens strictly OUTSIDE db.$transaction so PostgreSQL
+    // never enters an aborted transaction state (25P02) inside the transaction block.
+    const reservationResult = await reserveCheckoutInventoryAndCreateOrder(db, {
+      cartItems,
+      customerName,
+      email,
+      phone,
+      shippingAddressObj,
+      appliedPromoCode,
     })
 
     const { order, verifiedItems, pricing, validPromoCode } = reservationResult
@@ -1107,12 +742,12 @@ export async function createStripeCheckoutSession(formData: FormData, cartItems:
       orderNumber: order.orderNumber,
     }
   } catch (err: any) {
-    console.error("Create Stripe Checkout session error:", err)
+    console.error("[Checkout] Create Stripe Checkout session error:", formatSafeServerErrorLog(err))
     return {
       success: false,
-      error: String(err.message || err),
-      incompatibleProductId: err.incompatibleProductId as string | undefined,
-      incompatibleCartItemId: err.incompatibleCartItemId as string | undefined,
+      error: sanitizeCustomerCheckoutError(err),
+      incompatibleProductId: err?.incompatibleProductId as string | undefined,
+      incompatibleCartItemId: err?.incompatibleCartItemId as string | undefined,
     }
   }
 }
@@ -1202,8 +837,14 @@ export async function verifyStripePayment(sessionId: string) {
       },
     }
   } catch (err: any) {
-    console.error("Verify payment error:", err)
-    return { success: false, error: String(err.message || err) }
+    console.error("[Checkout] Verify payment error:", formatSafeServerErrorLog(err))
+    return {
+      success: false,
+      error: sanitizeCustomerCheckoutError(
+        err,
+        "No pudimos verificar la confirmación de tu pago en este momento. Por favor recarga la página en unos segundos o contacta a soporte."
+      ),
+    }
   }
 }
 
@@ -1250,7 +891,11 @@ export async function applyPromoCode(code: string) {
       code: discount.code,
     }
   } catch (err: any) {
-    return { success: false, error: String(err) }
+    console.error("[Checkout] Apply promo code error:", formatSafeServerErrorLog(err))
+    return {
+      success: false,
+      error: "No pudimos validar el código de descuento en este momento. Por favor intenta de nuevo.",
+    }
   }
 }
 
@@ -1399,7 +1044,13 @@ export async function submitConciergeOrder(formData: FormData, cartItems: any[])
 
     return { success: true, orderId: order.id, waLink }
   } catch (error: any) {
-    console.error("Concierge checkout error:", error)
-    return { success: false, error: String(error.message || error) }
+    console.error("[Checkout] Concierge checkout error:", formatSafeServerErrorLog(error))
+    return {
+      success: false,
+      error: sanitizeCustomerCheckoutError(
+        error,
+        "No pudimos procesar tu solicitud de concierge en este momento. Por favor intenta de nuevo."
+      ),
+    }
   }
 }

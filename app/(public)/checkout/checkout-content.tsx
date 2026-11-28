@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import Image from 'next/image'
 import Link from 'next/link'
 import { ArrowLeft, Lock, ShieldCheck, ShoppingBag, Tag, AlertCircle, HelpCircle } from 'lucide-react'
@@ -33,6 +33,7 @@ export function CheckoutContent() {
   const { t, locale } = useTranslation()
   const { items, subtotal, updateItemSize, updateQuantity, removeItem } = useCartStore()
   const [isProcessing, setIsProcessing] = useState(false)
+  const submittingLockRef = useRef(false)
   const [promoInput, setPromoInput] = useState("")
   const [isValidatingPromo, setIsValidatingPromo] = useState(false)
   const [appliedPromo, setAppliedPromo] = useState<{ code: string; type: string; value: number } | null>(null)
@@ -160,6 +161,10 @@ export function CheckoutContent() {
 
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (submittingLockRef.current || isProcessing) {
+      return
+    }
+    submittingLockRef.current = true
     setIsProcessing(true)
     const toastId = toast.loading(
       locale === 'es' ? "Iniciando pago seguro en Stripe..." : "Initiating secure checkout..."
@@ -247,6 +252,7 @@ export function CheckoutContent() {
             { id: toastId }
           )
         }
+        submittingLockRef.current = false
         setIsProcessing(false)
       }
     } catch (err: any) {
@@ -257,6 +263,7 @@ export function CheckoutContent() {
           : "An unexpected error occurred. Please try again.",
         { id: toastId }
       )
+      submittingLockRef.current = false
       setIsProcessing(false)
     }
   }

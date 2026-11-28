@@ -83,5 +83,12 @@ COMMIT;
 --   'stripeSessionId', 'stripePaymentIntentId', 'paymentStatus', 'reservationStatus', 'refundedAmount'
 -- );
 --
--- SELECT table_name FROM information_schema.tables WHERE table_name = 'StripeEvent';
+-- SELECT table_name FROM information_schema.tables
+-- WHERE table_schema = 'public' AND table_name IN ('StripeEvent', 'QuizSubmission', 'ProductVariant')
+-- ORDER BY table_name;
+--
+-- SELECT column_name, data_type, is_nullable, column_default
+-- FROM information_schema.columns
+-- WHERE table_schema = 'public' AND table_name = 'ProductVariant'
+-- ORDER BY ordinal_position;
 -- ==============================================================================
