@@ -21,7 +21,7 @@ export const CHECKOUT_PRICING_CONFIG = {
   ORIGIN_STATE: "TX",
   DEFAULT_CURRENCY: "USD",
   STANDARD_SHIPPING_FEE: 25.0,
-  STRIPE_MERCHANDISE_TAX_CODE: "txcd_99999999", // General - Tangible Goods / Jewelry
+  STRIPE_MERCHANDISE_TAX_CODE: "txcd_30060007", // Jewelry
   STRIPE_SHIPPING_TAX_CODE: "txcd_92010001",    // Shipping
 } as const
 

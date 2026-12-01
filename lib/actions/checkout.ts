@@ -2,7 +2,12 @@
 
 import { db } from "@/lib/db"
 import { getStripe } from "@/lib/stripe"
-import { calculateOrderTotals, isTexasAddress, isUsAddress } from "@/lib/config/pricing"
+import {
+  CHECKOUT_PRICING_CONFIG,
+  calculateOrderTotals,
+  isTexasAddress,
+  isUsAddress,
+} from "@/lib/config/pricing"
 import Stripe from "stripe"
 import { createPaymentService, assertSession } from "@/lib/payments"
 import { createAdminProductService } from "@/lib/admin-products"
@@ -366,7 +371,7 @@ export async function createStripeCheckoutSession(formData: FormData, cartItems:
       process.env.NEXTAUTH_URL ||
       (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : "http://localhost:3000")
 
-    // Line items for products with Stripe Tax classification (txcd_99999999 = General Merchandise / Jewelry)
+    // Line items for products with Stripe Tax Jewelry classification via CHECKOUT_PRICING_CONFIG
     const line_items: Stripe.Checkout.SessionCreateParams.LineItem[] = verifiedItems.map((vi: any) => {
       let imageUrl: string | undefined = undefined
       try {
@@ -390,7 +395,7 @@ export async function createStripeCheckoutSession(formData: FormData, cartItems:
             name: vi.size ? `${vi.product.name} (${vi.size})` : vi.product.name,
             images: imageUrl ? [imageUrl] : undefined,
             description: detailParts.length > 0 ? detailParts.join(" | ") : undefined,
-            tax_code: "txcd_99999999",
+            tax_code: CHECKOUT_PRICING_CONFIG.STRIPE_MERCHANDISE_TAX_CODE,
             metadata: {
               productId: vi.product.id,
               variantId: vi.variantId || "",
@@ -417,7 +422,7 @@ export async function createStripeCheckoutSession(formData: FormData, cartItems:
           },
           display_name: "Standard Insured Jewelry Shipping",
           tax_behavior: "exclusive",
-          tax_code: "txcd_92010001",
+          tax_code: CHECKOUT_PRICING_CONFIG.STRIPE_SHIPPING_TAX_CODE,
           delivery_estimate: {
             minimum: { unit: "business_day", value: 3 },
             maximum: { unit: "business_day", value: 5 },

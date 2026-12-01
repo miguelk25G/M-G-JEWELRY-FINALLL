@@ -4,6 +4,8 @@
  */
 
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { calculateOrderTotals, isTexasAddress, isUsAddress, CHECKOUT_PRICING_CONFIG } = require('../lib/config/pricing');
 
 let passedTests = 0;
@@ -98,13 +100,30 @@ test('Direct payments allowed for all US destinations (no server block outside T
   assert.strictEqual(intlRes.requiresQuote, true);
 });
 
-test('Checkout pricing configuration confirms Stripe Tax status, Austin origin and $25 flat shipping', () => {
+test('Checkout pricing configuration confirms Stripe Tax status, Austin origin, Jewelry tax code and $25 flat shipping', () => {
   assert.strictEqual(CHECKOUT_PRICING_CONFIG.STANDARD_SHIPPING_FEE, 25.0);
   assert.strictEqual(CHECKOUT_PRICING_CONFIG.ORIGIN_CITY, 'Austin');
   assert.strictEqual(CHECKOUT_PRICING_CONFIG.ORIGIN_STATE, 'TX');
   assert.strictEqual(CHECKOUT_PRICING_CONFIG.status, 'STRIPE_AUTOMATIC_TAX');
-  assert.strictEqual(CHECKOUT_PRICING_CONFIG.STRIPE_MERCHANDISE_TAX_CODE, 'txcd_99999999');
+  assert.strictEqual(CHECKOUT_PRICING_CONFIG.STRIPE_MERCHANDISE_TAX_CODE, 'txcd_30060007');
   assert.strictEqual(CHECKOUT_PRICING_CONFIG.STRIPE_SHIPPING_TAX_CODE, 'txcd_92010001');
+
+  const checkoutSource = fs.readFileSync(
+    path.join(__dirname, '..', 'lib', 'actions', 'checkout.ts'),
+    'utf8'
+  );
+  assert.ok(
+    checkoutSource.includes('tax_code: CHECKOUT_PRICING_CONFIG.STRIPE_MERCHANDISE_TAX_CODE'),
+    'checkout.ts must use CHECKOUT_PRICING_CONFIG.STRIPE_MERCHANDISE_TAX_CODE'
+  );
+  assert.ok(
+    checkoutSource.includes('tax_code: CHECKOUT_PRICING_CONFIG.STRIPE_SHIPPING_TAX_CODE'),
+    'checkout.ts must use CHECKOUT_PRICING_CONFIG.STRIPE_SHIPPING_TAX_CODE'
+  );
+  assert.ok(
+    !checkoutSource.includes('txcd_99999999'),
+    'checkout.ts must not hardcode generic txcd_99999999'
+  );
 });
 
 console.log('\n--- 2. Testing Concurrency & Inventory Reservation on Last Unit ---');
