@@ -149,11 +149,11 @@ export default function RegisterPage() {
               />
               <label htmlFor="terms" className="text-sm text-muted-foreground leading-tight">
                 {t("auth.acceptTerms")}{" "}
-                <Link href="/terms" className="text-primary hover:underline">
+                <Link href="/policies/terms" className="text-primary hover:underline">
                   {t("footer.terms")}
                 </Link>{" "}
                 {t("common.and")}{" "}
-                <Link href="/privacy" className="text-primary hover:underline">
+                <Link href="/policies/privacy" className="text-primary hover:underline">
                   {t("footer.privacy")}
                 </Link>
               </label>
