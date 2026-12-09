@@ -8,6 +8,7 @@ const { PrismaClient } = require('@prisma/client');
 const REQUIRED_TABLES = [
   'Product',
   'ProductVariant',
+  'Category',
   'Collection',
   'CollectionProduct',
   'MediaAsset',
@@ -28,6 +29,28 @@ const REQUIRED_TABLES = [
 ];
 
 const REQUIRED_COLUMNS = {
+  Category: [
+    'id',
+    'name',
+    'nameEs',
+    'slug',
+    'description',
+    'descriptionEs',
+    'image',
+    'isActive',
+    'isFeatured',
+    'sortOrder',
+  ],
+  Collection: [
+    'subtitle',
+    'subtitleEs',
+    'tagline',
+    'taglineEs',
+    'bannerImage',
+    'primaryColor',
+    'isFeatured',
+    'isLegacyCategory',
+  ],
   ProductVariant: [
     'id',
     'productId',

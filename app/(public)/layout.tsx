@@ -1,13 +1,19 @@
 import React from "react"
-import { Header } from '@/components/layout/header'
+import { Header, type NavCategoryItem, type NavCollectionItem } from '@/components/layout/header'
 import { Footer } from '@/components/layout/footer'
 import { MessageCircle } from 'lucide-react'
 import { BrandConfig } from '@/lib/config/brand'
 import { PublicAnalyticsBridge } from '@/components/analytics/public-analytics-bridge'
 import { CookieConsentBanner } from '@/components/analytics/cookie-consent-banner'
 import { isGaEnabledForEnvironment, resolveGaMeasurementId } from '@/lib/analytics/config'
+import { db } from '@/lib/db'
+import {
+  DEFAULT_BASELINE_CATEGORIES,
+  createCategoryService,
+  createCollectionService,
+} from '@/lib/catalog-taxonomy'
 
-export default function PublicLayout({
+export default async function PublicLayout({
   children,
 }: {
   children: React.ReactNode
@@ -16,16 +22,58 @@ export default function PublicLayout({
   const gaEnabled = isGaEnabledForEnvironment()
   const gaMeasurementId = resolveGaMeasurementId()
 
+  let navCategories: NavCategoryItem[] = DEFAULT_BASELINE_CATEGORIES.map((c) => ({
+    slug: c.slug,
+    name: c.name,
+    nameEs: c.nameEs,
+  }))
+  let navCollections: NavCollectionItem[] = []
+
+  try {
+    const categoryService = createCategoryService(db)
+    const collectionService = createCollectionService(db)
+    const [dbCategories, dbCollections] = await Promise.all([
+      categoryService.listCategories({
+        activeOnly: true,
+        includeProductCounts: false,
+        includeOrphanProductCategories: false,
+      }),
+      collectionService.listCollections({
+        activeOnly: true,
+        includeLegacy: false,
+      }),
+    ])
+
+    if (dbCategories.length > 0) {
+      navCategories = dbCategories.map((c) => ({
+        slug: c.slug,
+        name: c.name,
+        nameEs: c.nameEs,
+      }))
+    }
+
+    navCollections = dbCollections.map((c) => ({
+      slug: c.slug,
+      name: c.name,
+      nameEs: c.nameEs,
+      subtitle: c.subtitle,
+      subtitleEs: c.subtitleEs,
+      primaryColor: c.primaryColor,
+    }))
+  } catch {
+    // Graceful fallback when DB is unreachable during static error rendering
+  }
+
   return (
     <div className="flex min-h-screen flex-col relative">
       {gaEnabled && <PublicAnalyticsBridge measurementId={gaMeasurementId} />}
-      <Header />
+      <Header categories={navCategories} collections={navCollections} />
       <main className="flex-1">{children}</main>
-      <Footer />
+      <Footer categories={navCategories} collections={navCollections} />
       {gaEnabled && <CookieConsentBanner />}
-      
+
       {/* Mobile-only Floating WhatsApp */}
-      <a 
+      <a
         href={waLink}
         target="_blank"
         rel="noopener noreferrer"

@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { cookies } from 'next/headers'
+import { notFound } from 'next/navigation'
 import { CollectionContent } from './collection-content'
 import { db } from '@/lib/db'
 import { defaultLocale, type Locale } from '@/i18n/config'
@@ -7,57 +8,13 @@ import {
   createBestSellersService,
   type ShowcaseHeadingType,
 } from '@/lib/best-sellers'
+import {
+  createCategoryService,
+  createCollectionService,
+  slugifyCatalogSlug,
+} from '@/lib/catalog-taxonomy'
 
 export const dynamic = 'force-dynamic'
-
-// Collections Metadata mapping
-const collections: Record<
-  string,
-  { name: string; nameEs: string; description: string; descriptionEs: string }
-> = {
-  'best-sellers': {
-    name: 'Best Sellers',
-    nameEs: 'Más Vendidos',
-    description: 'Our most loved pieces, chosen by our customers.',
-    descriptionEs: 'Nuestras piezas más amadas, elegidas por nuestros clientes.',
-  },
-  'diamond-rings': {
-    name: 'Diamond Rings',
-    nameEs: 'Anillos de Diamantes',
-    description: 'Stunning diamond rings for every occasion.',
-    descriptionEs: 'Impresionantes anillos de diamantes para cada ocasión.',
-  },
-  chains: {
-    name: 'Chains',
-    nameEs: 'Cadenas',
-    description: 'Classic and modern gold chains in various styles.',
-    descriptionEs: 'Cadenas de oro clásicas y modernas en varios estilos.',
-  },
-  bracelets: {
-    name: 'Bracelets',
-    nameEs: 'Pulseras',
-    description: 'Elegant bracelets and bangles for every wrist.',
-    descriptionEs: 'Elegantes pulseras y brazaletes para cada muñeca.',
-  },
-  earrings: {
-    name: 'Earrings',
-    nameEs: 'Aretes',
-    description: 'From studs to drops, find your perfect sparkle.',
-    descriptionEs: 'De studs a colgantes, encuentra tu brillo perfecto.',
-  },
-  necklaces: {
-    name: 'Necklaces',
-    nameEs: 'Collares',
-    description: 'Statement necklaces and delicate pendants.',
-    descriptionEs: 'Collares statement y colgantes delicados.',
-  },
-  rings: {
-    name: 'Rings',
-    nameEs: 'Anillos',
-    description: 'Beautiful rings crafted thoughtfully to stand out.',
-    descriptionEs: 'Hermosos anillos meticulosamente diseñados.',
-  },
-}
 
 function getBestSellersCollectionMeta(headingType: ShowcaseHeadingType) {
   if (headingType === 'mg_picks') {
@@ -84,7 +41,12 @@ function getBestSellersCollectionMeta(headingType: ShowcaseHeadingType) {
       descriptionEs: 'Selección M&G y las piezas más vendidas por nuestros clientes.',
     }
   }
-  return collections['best-sellers']
+  return {
+    name: 'Best Sellers',
+    nameEs: 'Más Vendidos',
+    description: 'Our most loved pieces, chosen by our customers.',
+    descriptionEs: 'Nuestras piezas más amadas, elegidas por nuestros clientes.',
+  }
 }
 
 type Props = {
@@ -93,17 +55,53 @@ type Props = {
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params
-  const collection = collections[slug.toLowerCase()]
+  const key = slugifyCatalogSlug(slug)
 
-  if (!collection) {
+  if (key === 'best-sellers') {
     return {
-      title: 'Collection Not Found',
+      title: 'Best Sellers',
+      description: 'Our most loved pieces, chosen by our customers.',
+    }
+  }
+
+  const collectionService = createCollectionService(db)
+  const categoryService = createCategoryService(db)
+
+  const [collection, category] = await Promise.all([
+    collectionService.getCollectionBySlug(key, { activeOnly: true }),
+    categoryService.getCategoryBySlug(key, { activeOnly: true }),
+  ])
+
+  if (collection) {
+    const ogImg = collection.bannerImage || collection.image
+    const title = collection.subtitle
+      ? `${collection.name} — ${collection.subtitle}`
+      : collection.name
+    return {
+      title,
+      description: collection.description || collection.tagline || `Explore ${collection.name} at M&G Jewelry.`,
+      openGraph: {
+        title,
+        description: collection.description || collection.tagline || undefined,
+        images: ogImg ? [ogImg] : undefined,
+      },
+    }
+  }
+
+  if (category) {
+    return {
+      title: category.name,
+      description: category.description || `Browse ${category.name} at M&G Jewelry.`,
+      openGraph: {
+        title: category.name,
+        description: category.description || undefined,
+        images: category.image ? [category.image] : undefined,
+      },
     }
   }
 
   return {
-    title: collection.name,
-    description: collection.description,
+    title: 'Collection Not Found',
   }
 }
 
@@ -113,10 +111,23 @@ export default async function CollectionPage({ params }: Props) {
   const cookieStore = await cookies()
   const locale = (cookieStore.get('locale')?.value || defaultLocale) as Locale
 
-  const collectionKey = slug.toLowerCase()
+  const collectionKey = slugifyCatalogSlug(slug)
   const bestSellersService = createBestSellersService(db)
+  const collectionService = createCollectionService(db)
+  const categoryService = createCategoryService(db)
 
-  // Shared single source of truth for /collections/best-sellers and Homepage
+  const activeCategories = await categoryService.listCategories({
+    activeOnly: true,
+    includeProductCounts: false,
+    includeOrphanProductCategories: false,
+  })
+  const categoryFilterOptions = activeCategories.map((c) => ({
+    slug: c.slug,
+    name: c.name,
+    nameEs: c.nameEs,
+  }))
+
+  // 1. Shared single source of truth for /collections/best-sellers and Homepage
   if (collectionKey === 'best-sellers') {
     const selection = await bestSellersService.getStorefrontSelection()
     const meta = getBestSellersCollectionMeta(selection.headingType)
@@ -128,44 +139,108 @@ export default async function CollectionPage({ params }: Props) {
           nameEs: meta.nameEs,
           description: meta.description,
           descriptionEs: meta.descriptionEs,
+          isEditorialCollection: false,
         }}
         products={selection.allProducts}
+        availableCategories={categoryFilterOptions}
         locale={locale}
       />
     )
   }
 
-  // Attempt to fetch collection metadata from DB first
-  const [dbCollection, normalizedCatalog, badgeMap] = await Promise.all([
-    db.collection.findUnique({
-      where: { slug: collectionKey },
-    }),
+  // 2. Check for an editorial Collection first (e.g. /collections/raices)
+  const dbCollectionAnyStatus = await collectionService.getCollectionBySlug(collectionKey, {
+    activeOnly: false,
+    includeLegacy: false,
+  })
+
+  if (dbCollectionAnyStatus) {
+    // Never expose inactive collections publicly
+    if (!dbCollectionAnyStatus.isActive) {
+      notFound()
+    }
+
+    const [normalizedCatalog, badgeMap] = await Promise.all([
+      bestSellersService.loadNormalizedCatalogProducts(),
+      bestSellersService.getProductBadgesMap(),
+    ])
+
+    const catalogMap = new Map(normalizedCatalog.map((p) => [p.id, p]))
+
+    // Preserve display order from CollectionProduct and filter strictly to active published products
+    const collectionProducts = dbCollectionAnyStatus.productIds
+      .map((pid) => catalogMap.get(pid))
+      .filter((p): p is NonNullable<typeof p> => Boolean(p && p.isActive && !p.slug.startsWith('deleted-')))
+      .map((p) => {
+        const showcaseBadge = badgeMap[p.id] || 'none'
+        return {
+          id: p.id,
+          name: p.name,
+          nameEs: p.nameEs,
+          slug: p.slug,
+          price: p.price,
+          comparePrice: p.comparePrice,
+          images: p.images,
+          category: p.category,
+          metalType: p.metalType,
+          karat: p.karat,
+          stoneType: p.stoneType,
+          isBestSeller: showcaseBadge === 'best_seller',
+          isFeatured: p.isFeatured,
+          showcaseBadge,
+          inventoryQty: p.inventoryQty,
+          sizes: p.sizes,
+          hasVariants: p.hasVariants,
+          createdAt: p.createdAt.toISOString(),
+        }
+      })
+
+    return (
+      <CollectionContent
+        collection={{
+          name: dbCollectionAnyStatus.name,
+          nameEs: dbCollectionAnyStatus.nameEs,
+          subtitle: dbCollectionAnyStatus.subtitle,
+          subtitleEs: dbCollectionAnyStatus.subtitleEs,
+          tagline: dbCollectionAnyStatus.tagline,
+          taglineEs: dbCollectionAnyStatus.taglineEs,
+          description: dbCollectionAnyStatus.description,
+          descriptionEs: dbCollectionAnyStatus.descriptionEs,
+          image: dbCollectionAnyStatus.image,
+          bannerImage: dbCollectionAnyStatus.bannerImage,
+          primaryColor: dbCollectionAnyStatus.primaryColor,
+          isEditorialCollection: true,
+        }}
+        products={collectionProducts}
+        availableCategories={categoryFilterOptions}
+        locale={locale}
+      />
+    )
+  }
+
+  // 3. Otherwise resolve as a traditional dynamic Category (e.g. /collections/bracelets or any admin-created category)
+  const dbCategoryAnyStatus = await categoryService.getCategoryBySlug(collectionKey, {
+    activeOnly: false,
+  })
+
+  if (!dbCategoryAnyStatus || !dbCategoryAnyStatus.isActive) {
+    notFound()
+  }
+
+  const [normalizedCatalog, badgeMap] = await Promise.all([
     bestSellersService.loadNormalizedCatalogProducts(),
     bestSellersService.getProductBadgesMap(),
   ])
 
-  const fallbackCollection = collections[collectionKey] || {
-    name: slug.charAt(0).toUpperCase() + slug.slice(1),
-    nameEs: slug.charAt(0).toUpperCase() + slug.slice(1),
-    description: 'Explore our collection.',
-    descriptionEs: 'Explora nuestra colección.',
-  }
-
-  const finalCollectionInfo = {
-    name: dbCollection?.name || fallbackCollection.name,
-    nameEs: dbCollection?.nameEs || fallbackCollection.nameEs || dbCollection?.name || fallbackCollection.name,
-    description: dbCollection?.description || fallbackCollection.description,
-    descriptionEs:
-      dbCollection?.descriptionEs ||
-      fallbackCollection.descriptionEs ||
-      dbCollection?.description ||
-      fallbackCollection.description,
-  }
-
-  const targetCategory = collectionKey === 'diamond-rings' ? 'rings' : collectionKey
+  const targetCategorySlug = dbCategoryAnyStatus.slug
 
   const matchingProducts = normalizedCatalog
-    .filter((p) => p.isActive && p.category.toLowerCase() === targetCategory)
+    .filter(
+      (p) =>
+        p.isActive &&
+        !p.slug.startsWith('deleted-') &&
+        slugifyCatalogSlug(p.category) === targetCategorySlug
+    )
     .map((p) => {
       const showcaseBadge = badgeMap[p.id] || 'none'
       return {
@@ -192,8 +267,17 @@ export default async function CollectionPage({ params }: Props) {
 
   return (
     <CollectionContent
-      collection={finalCollectionInfo}
+      collection={{
+        name: dbCategoryAnyStatus.name,
+        nameEs: dbCategoryAnyStatus.nameEs,
+        description: dbCategoryAnyStatus.description,
+        descriptionEs: dbCategoryAnyStatus.descriptionEs,
+        image: dbCategoryAnyStatus.image,
+        isEditorialCollection: false,
+      }}
       products={matchingProducts}
+      availableCategories={categoryFilterOptions}
+      hideCategoryFilter={true}
       locale={locale}
     />
   )

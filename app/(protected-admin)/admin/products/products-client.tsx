@@ -84,7 +84,26 @@ import {
   type VariantDraftRow,
   validateVariantDrafts,
 } from "@/components/admin/product-variants-editor"
+import {
+  CollectionsMultiSelect,
+  type SelectableCollectionOption,
+} from "@/components/admin/collections-multi-select"
 import { toast } from "sonner"
+
+export type AdminCategoryOption = {
+  value: string
+  label: string
+  isActive?: boolean
+}
+
+export type AdminProductCollectionBadge = {
+  id: string
+  name: string
+  nameEs?: string
+  slug: string
+  primaryColor?: string | null
+  isActive: boolean
+}
 
 export type AdminProductItem = {
   id: string
@@ -97,6 +116,8 @@ export type AdminProductItem = {
   descriptionEs?: string
   category: string
   categoryLabel?: string
+  collectionIds?: string[]
+  collections?: AdminProductCollectionBadge[]
   price: number
   comparePrice?: number | null
   currency?: string
@@ -124,14 +145,6 @@ export type AdminProductItem = {
   isUnlimited: boolean
   lowStockThreshold?: number
 }
-
-const CATEGORY_OPTIONS = [
-  { value: "rings", label: "Rings" },
-  { value: "necklaces", label: "Necklaces" },
-  { value: "earrings", label: "Earrings" },
-  { value: "bracelets", label: "Bracelets" },
-  { value: "chains", label: "Chains" },
-]
 
 const MATERIAL_PRESETS = [
   "10K",
@@ -162,14 +175,19 @@ const QUICK_STOCK_PRESETS = [1, 2, 5, 10, 25]
 export function ProductsClient({
   initialProducts,
   initialLowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD,
+  categories = [],
+  collections = [],
 }: {
   initialProducts: AdminProductItem[]
   initialLowStockThreshold?: number
+  categories?: AdminCategoryOption[]
+  collections?: SelectableCollectionOption[]
 }) {
   const router = useRouter()
   const [products, setProducts] = useState<AdminProductItem[]>(initialProducts)
   const [searchQuery, setSearchQuery] = useState("")
   const [categoryFilter, setCategoryFilter] = useState("all")
+  const [collectionFilter, setCollectionFilter] = useState("all")
   const [stockFilter, setStockFilter] = useState("all")
   const [lowStockThreshold, setLowStockThreshold] = useState<number>(initialLowStockThreshold)
   const [thresholdInput, setThresholdInput] = useState<string>(String(initialLowStockThreshold))
@@ -199,11 +217,18 @@ export function ProductsClient({
       !q ||
       product.name.toLowerCase().includes(q) ||
       product.sku.toLowerCase().includes(q) ||
-      product.category.toLowerCase().includes(q)
+      product.category.toLowerCase().includes(q) ||
+      (product.collections || []).some((c) => c.name.toLowerCase().includes(q))
 
     const matchesCategory =
       categoryFilter === "all" ||
       product.category.toLowerCase() === categoryFilter.toLowerCase()
+
+    const matchesCollection =
+      collectionFilter === "all" ||
+      (collectionFilter === "none"
+        ? !product.collectionIds || product.collectionIds.length === 0
+        : (product.collectionIds || []).includes(collectionFilter))
 
     const stockInfo = getAdminStockDisplay(product.stock, lowStockThreshold)
     const matchesStock =
@@ -213,7 +238,7 @@ export function ProductsClient({
       (stockFilter === "low_stock" && stockInfo.isLowStock) ||
       (stockFilter === "out_of_stock" && stockInfo.isOutOfStock)
 
-    return matchesSearch && matchesCategory && matchesStock
+    return matchesSearch && matchesCategory && matchesCollection && matchesStock
   })
 
   const lowStockProducts = products.filter((p) => {
@@ -445,7 +470,7 @@ export function ProductsClient({
                 className="pl-9"
               />
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <select
                 aria-label="Filter by category"
                 value={categoryFilter}
@@ -453,12 +478,28 @@ export function ProductsClient({
                 className="h-10 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
               >
                 <option value="all">All Categories</option>
-                {CATEGORY_OPTIONS.map((c) => (
+                {categories.map((c) => (
                   <option key={c.value} value={c.value}>
                     {c.label}
                   </option>
                 ))}
               </select>
+              {collections.length > 0 && (
+                <select
+                  aria-label="Filter by collection"
+                  value={collectionFilter}
+                  onChange={(e) => setCollectionFilter(e.target.value)}
+                  className="h-10 rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                >
+                  <option value="all">All Collections</option>
+                  {collections.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                  <option value="none">No Collection</option>
+                </select>
+              )}
               <select
                 aria-label="Filter by stock status"
                 value={stockFilter}
@@ -533,8 +574,29 @@ export function ProductsClient({
                             ? `${product.variants.length} variant SKUs`
                             : "—")}
                       </TableCell>
-                      <TableCell className="capitalize">
-                        {product.categoryLabel || formatCategoryLabel(product.category)}
+                      <TableCell>
+                        <div className="capitalize">
+                          {product.categoryLabel || formatCategoryLabel(product.category)}
+                        </div>
+                        {product.collections && product.collections.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {product.collections.map((col) => (
+                              <Badge
+                                key={col.id}
+                                variant="outline"
+                                className="text-[10px] px-1.5 py-0 font-medium gap-1"
+                              >
+                                {col.primaryColor && (
+                                  <span
+                                    className="h-1.5 w-1.5 rounded-full"
+                                    style={{ backgroundColor: col.primaryColor }}
+                                  />
+                                )}
+                                {col.name}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell className="font-medium">
                         {product.hasVariants && product.variants && product.variants.length > 0 ? (
@@ -671,6 +733,8 @@ export function ProductsClient({
       <EditProductDialog
         product={editingProduct}
         lowStockThreshold={lowStockThreshold}
+        categories={categories}
+        collections={collections}
         onClose={() => setEditingProduct(null)}
         onSaved={(updated) => {
           handleProductUpdated(updated)
@@ -740,11 +804,15 @@ export function ProductsClient({
 function EditProductDialog({
   product,
   lowStockThreshold,
+  categories,
+  collections,
   onClose,
   onSaved,
 }: {
   product: AdminProductItem | null
   lowStockThreshold: number
+  categories: AdminCategoryOption[]
+  collections: SelectableCollectionOption[]
   onClose: () => void
   onSaved: (updated: AdminProductItem) => void
 }) {
@@ -754,7 +822,8 @@ function EditProductDialog({
   const [descriptionEs, setDescriptionEs] = useState("")
   const [sku, setSku] = useState("")
   const [variantSkus, setVariantSkus] = useState<Record<string, string>>({})
-  const [category, setCategory] = useState("rings")
+  const [category, setCategory] = useState("")
+  const [collectionIds, setCollectionIds] = useState<string[]>([])
   const [price, setPrice] = useState("")
   const [comparePrice, setComparePrice] = useState("")
   const [material, setMaterial] = useState("")
@@ -794,7 +863,8 @@ function EditProductDialog({
     setDescriptionEs(product.descriptionEs || "")
     setSku(product.sku || "")
     setVariantSkus(product.variantSkus ? { ...product.variantSkus } : {})
-    setCategory((product.category || "rings").toLowerCase())
+    setCategory((product.category || categories[0]?.value || "rings").toLowerCase())
+    setCollectionIds(Array.isArray(product.collectionIds) ? [...product.collectionIds] : [])
     setPrice(String(product.price ?? ""))
     setComparePrice(product.comparePrice ? String(product.comparePrice) : "")
     setMaterial(product.material || product.karat || "14K")
@@ -1022,6 +1092,7 @@ function EditProductDialog({
         sku: sku.trim(),
         variantSkus,
         category,
+        collectionIds,
         price: hasVariants ? undefined : parsedPrice,
         comparePrice: hasVariants ? undefined : (comparePrice.trim() ? Number(comparePrice) : null),
         images,
@@ -1146,13 +1217,27 @@ function EditProductDialog({
                   className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
                   required
                 >
-                  {CATEGORY_OPTIONS.map((c) => (
+                  {categories.map((c) => (
                     <option key={c.value} value={c.value}>
                       {c.label}
+                      {c.isActive === false ? " (Inactive)" : ""}
                     </option>
                   ))}
+                  {category &&
+                    !categories.some((c) => c.value.toLowerCase() === category.toLowerCase()) && (
+                      <option value={category}>{formatCategoryLabel(category)}</option>
+                    )}
                 </select>
               </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Collections (Independent of Category)</Label>
+              <CollectionsMultiSelect
+                collections={collections}
+                selectedIds={collectionIds}
+                onChange={setCollectionIds}
+              />
             </div>
 
             <div className="space-y-2">

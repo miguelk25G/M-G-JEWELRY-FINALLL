@@ -387,7 +387,11 @@ export function normalizeCategory(category?: string | null): string {
 export function formatCategoryLabel(category?: string | null): string {
   const clean = String(category || "").trim()
   if (!clean) return "Uncategorized"
-  return clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase()
+  return clean
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(" ")
 }
 
 /**

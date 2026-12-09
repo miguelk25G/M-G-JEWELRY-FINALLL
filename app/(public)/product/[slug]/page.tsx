@@ -4,6 +4,7 @@ import { ProductDetail } from './product-detail'
 import { db } from '@/lib/db'
 import { createAdminProductService } from '@/lib/admin-products'
 import { createBestSellersService } from '@/lib/best-sellers'
+import { createCollectionService } from '@/lib/catalog-taxonomy'
 import { normalizeVariantSkusMap, resolveRealProductSku } from '@/lib/inventory'
 
 export const dynamic = 'force-dynamic'
@@ -74,9 +75,10 @@ export default async function ProductPage({ params }: Props) {
   )
 
   const bestSellersService = createBestSellersService(db)
+  const collectionService = createCollectionService(db)
 
-  // Get related products (same category, excluding current) and storefront badge map
-  const [relatedDbProducts, badgeMap] = await Promise.all([
+  // Get related products (same category, excluding current), storefront badge map, and active collections
+  const [relatedDbProducts, badgeMap, productCollectionsMap] = await Promise.all([
     db.product.findMany({
       where: {
         category: { equals: product.category, mode: 'insensitive' },
@@ -86,9 +88,11 @@ export default async function ProductPage({ params }: Props) {
       take: 4,
     }),
     bestSellersService.getProductBadgesMap(),
+    collectionService.getProductCollectionsMap([product.id], { activeOnly: true }),
   ])
 
   const productBadge = badgeMap[product.id] || 'none'
+  const activeProductCollections = productCollectionsMap[product.id] || []
 
   // Format products
   const formattedProduct = {
@@ -106,6 +110,7 @@ export default async function ProductPage({ params }: Props) {
     hasVariants,
     variantType,
     variants,
+    collections: activeProductCollections,
     showcaseBadge: productBadge,
     isBestSeller: productBadge === 'best_seller',
   }

@@ -56,6 +56,14 @@ interface Product {
   hasVariants?: boolean
   variantType?: VariantType
   variants?: ProductVariantRecord[]
+  collections?: Array<{
+    id: string
+    name: string
+    nameEs: string
+    slug: string
+    primaryColor: string | null
+    isActive: boolean
+  }>
 }
 
 interface RelatedProduct {
@@ -383,6 +391,30 @@ export function ProductDetail({ product, relatedProducts }: ProductDetailProps) 
           <div className="space-y-6">
             {/* Title & Rating */}
             <div>
+              {Array.isArray(product.collections) && product.collections.length > 0 && (
+                <div className="mb-2.5 flex flex-wrap gap-2">
+                  {product.collections.map((col) => {
+                    const accent = col.primaryColor || '#064E3B'
+                    return (
+                      <Link
+                        key={col.id}
+                        href={`/collections/${col.slug}`}
+                        className="inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-xs font-medium uppercase tracking-[0.16em] text-foreground transition-opacity hover:opacity-85"
+                        style={{
+                          borderColor: `${accent}99`,
+                          backgroundColor: `${accent}26`,
+                        }}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: accent }}
+                        />
+                        {locale === 'es' ? col.nameEs || col.name : col.name}
+                      </Link>
+                    )
+                  })}
+                </div>
+              )}
               <h1 className="font-serif text-3xl font-bold text-foreground lg:text-4xl">
                 {displayName}
               </h1>

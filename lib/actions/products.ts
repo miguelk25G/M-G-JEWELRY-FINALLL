@@ -17,6 +17,7 @@ import {
   parseStringList,
   resolveRealProductSku,
 } from "@/lib/inventory"
+import { slugifyCatalogSlug } from "@/lib/catalog-taxonomy"
 
 async function uploadImageFileSafe(file: File): Promise<string> {
   const safeName = (file.name || "jewelry.jpg").replace(/[^a-zA-Z0-9._-]/g, "-")
@@ -36,12 +37,20 @@ async function uploadImageFileSafe(file: File): Promise<string> {
   return `data:${mime};base64,${base64}`
 }
 
-function revalidateStorefrontAndAdmin(slug?: string, categories: string[] = []) {
+async function revalidateStorefrontAndAdmin(
+  slug?: string,
+  categories: string[] = [],
+  collectionSlugs: string[] = []
+) {
   revalidatePath("/admin/products")
+  revalidatePath("/admin/products/new")
   revalidatePath("/(protected-admin)/admin/products")
   revalidatePath("/admin")
   revalidatePath("/admin/best-sellers")
+  revalidatePath("/admin/categories")
+  revalidatePath("/admin/collections")
   revalidatePath("/admin/promotions")
+  revalidatePath("/", "layout")
   revalidatePath("/")
   revalidatePath("/collections")
   revalidatePath("/collections/best-sellers")
@@ -50,18 +59,29 @@ function revalidateStorefrontAndAdmin(slug?: string, categories: string[] = []) 
   if (slug) {
     revalidatePath(`/product/${slug}`)
   }
-  const uniqueCategories = Array.from(
-    new Set([
-      "rings",
-      "necklaces",
-      "earrings",
-      "bracelets",
-      "chains",
-      ...categories.map((c) => normalizeCategory(c)),
+
+  const dynamicSlugs = new Set<string>([
+    ...categories.map((c) => slugifyCatalogSlug(c)),
+    ...collectionSlugs.map((c) => slugifyCatalogSlug(c)),
+  ])
+
+  try {
+    const [dbCols, dbCats] = await Promise.all([
+      db.collection.findMany({ select: { slug: true } }).catch(() => []),
+      (db as any).category?.findMany({ select: { slug: true } }).catch(() => []) ?? [],
     ])
-  )
-  for (const cat of uniqueCategories) {
-    if (cat) revalidatePath(`/collections/${cat}`)
+    for (const c of dbCols || []) {
+      if (c?.slug) dynamicSlugs.add(slugifyCatalogSlug(c.slug))
+    }
+    for (const c of dbCats || []) {
+      if (c?.slug) dynamicSlugs.add(slugifyCatalogSlug(c.slug))
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+
+  for (const s of dynamicSlugs) {
+    if (s) revalidatePath(`/collections/${s}`)
   }
 }
 
@@ -98,7 +118,7 @@ export async function updateProductAction(input: UpdateProductInput) {
     const service = createAdminProductService(db)
     const result = await service.updateProduct(input)
 
-    revalidateStorefrontAndAdmin(result.product.slug, [
+    await revalidateStorefrontAndAdmin(result.product.slug, [
       result.product.category,
       result.previousCategory,
     ])
@@ -122,7 +142,7 @@ export async function updateProductInventoryAction(input: UpdateInventoryInput) 
     const service = createAdminProductService(db)
     const result = await service.updateInventory(input)
 
-    revalidateStorefrontAndAdmin(result.product.slug, [result.product.category])
+    await revalidateStorefrontAndAdmin(result.product.slug, [result.product.category])
 
     return {
       success: true,
@@ -143,7 +163,7 @@ export async function toggleProductStatusAction(id: string, isActive: boolean) {
     const service = createAdminProductService(db)
     const result = await service.setProductStatus(id, isActive)
 
-    revalidateStorefrontAndAdmin(result.product.slug, [result.product.category])
+    await revalidateStorefrontAndAdmin(result.product.slug, [result.product.category])
 
     return {
       success: true,
@@ -202,6 +222,22 @@ export async function createProductAction(formData: FormData) {
   const hasVariants = hasVariantsRaw === "true" || hasVariantsRaw === "on"
   const variantType = (formData.get("variantType") as string || "length").trim()
   const variantsJson = formData.get("variantsJson") as string | null
+  const collectionIdsJson = formData.get("collectionIdsJson") as string | null
+
+  let collectionIds: string[] = []
+  if (collectionIdsJson) {
+    try {
+      const parsed = JSON.parse(collectionIdsJson)
+      if (Array.isArray(parsed)) {
+        collectionIds = parsed.map((id) => String(id || "").trim()).filter(Boolean)
+      }
+    } catch {
+      collectionIds = []
+    }
+  } else {
+    const rawIds = formData.getAll("collectionIds") as string[]
+    collectionIds = rawIds.map((id) => String(id || "").trim()).filter(Boolean)
+  }
 
   const imageFile = formData.get("image") as File | null
   const imageUrlsRaw = formData.get("imageUrls") as string | null
@@ -224,6 +260,7 @@ export async function createProductAction(formData: FormData) {
     descriptionEs: descriptionEs || null,
     sku: skuInput || null,
     category,
+    collectionIds,
     price: priceRaw,
     comparePrice: comparePriceRaw || null,
     images: uploadedUrls,
@@ -243,7 +280,7 @@ export async function createProductAction(formData: FormData) {
     variants: variantsJson,
   })
 
-  revalidateStorefrontAndAdmin(result.product.slug, [result.product.category])
+  await revalidateStorefrontAndAdmin(result.product.slug, [result.product.category])
   redirect("/admin/products")
 }
 
@@ -289,7 +326,7 @@ export async function deleteProductAction(id: string) {
       })
     }
 
-    revalidateStorefrontAndAdmin(existing.slug, [existing.category])
+    await revalidateStorefrontAndAdmin(existing.slug, [existing.category])
     return { success: true }
   } catch (error: any) {
     console.error("Failed to delete product:", error)

@@ -58,20 +58,43 @@ model ProductVariant {
   @@index([productId])
 }
 
-model Collection {
-  id          String   @id @default(cuid())
-  name        String
-  nameEs      String?
-  slug        String   @unique
-  description String?
+model Category {
+  id            String   @id @default(cuid())
+  name          String
+  nameEs        String?
+  slug          String   @unique
+  description   String?
   descriptionEs String?
-  image       String?
-  isActive    Boolean  @default(true)
-  sortOrder   Int      @default(0)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  image         String?
+  isActive      Boolean  @default(true)
+  isFeatured    Boolean  @default(false)
+  sortOrder     Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
 
-  products    CollectionProduct[]
+model Collection {
+  id               String   @id @default(cuid())
+  name             String
+  nameEs           String?
+  subtitle         String?
+  subtitleEs       String?
+  tagline          String?
+  taglineEs        String?
+  slug             String   @unique
+  description      String?
+  descriptionEs    String?
+  image            String?
+  bannerImage      String?
+  primaryColor     String?
+  isActive         Boolean  @default(true)
+  isFeatured       Boolean  @default(false)
+  isLegacyCategory Boolean  @default(false)
+  sortOrder        Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  products         CollectionProduct[]
 }
 
 model CollectionProduct {
@@ -84,6 +107,7 @@ model CollectionProduct {
   product      Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
 
   @@unique([collectionId, productId])
+  @@index([productId])
 }
 
 model MediaAsset {

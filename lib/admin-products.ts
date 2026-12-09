@@ -26,6 +26,7 @@ import {
   serializeCatalogMetadata,
   validateAndNormalizeVariants,
 } from "@/lib/inventory"
+import { createCollectionService } from "@/lib/catalog-taxonomy"
 
 export interface UpdateProductInput {
   id: string
@@ -36,6 +37,7 @@ export interface UpdateProductInput {
   sku?: string | null
   variantSkus?: Record<string, string> | null
   category: string
+  collectionIds?: string[]
   price?: number | string | null
   comparePrice?: number | string | null
   images: string[] | string
@@ -283,7 +285,21 @@ export function createAdminProductService(db: any) {
     return skus
   }
 
-  async function formatProductForAdmin(p: any, metaStore?: CatalogMetadataStore) {
+  async function formatProductForAdmin(
+    p: any,
+    metaStore?: CatalogMetadataStore,
+    collectionsMap?: Record<
+      string,
+      Array<{
+        id: string
+        name: string
+        nameEs: string
+        slug: string
+        primaryColor: string | null
+        isActive: boolean
+      }>
+    >
+  ) {
     const store = metaStore || (await getCatalogMetadata())
     const prodMeta: ProductExtendedMeta = store.products[p.id] || {}
     const imagesList = parseImagesList(p.images)
@@ -295,6 +311,13 @@ export function createAdminProductService(db: any) {
     )
 
     const { hasVariants, variantType, variants } = await getProductVariants(p.id, store)
+
+    let productCollections = collectionsMap ? collectionsMap[p.id] || [] : undefined
+    if (productCollections === undefined) {
+      const colService = createCollectionService(db)
+      const fetchedMap = await colService.getProductCollectionsMap([p.id])
+      productCollections = fetchedMap[p.id] || []
+    }
 
     let effectiveStock = p.inventoryQty
     let effectivePrice = p.price
@@ -324,6 +347,8 @@ export function createAdminProductService(db: any) {
       descriptionEs: p.descriptionEs || "",
       category: normalizeCategory(p.category),
       categoryLabel: formatCategoryLabel(p.category),
+      collectionIds: productCollections.map((c) => c.id),
+      collections: productCollections,
       price: effectivePrice,
       comparePrice: effectiveComparePrice,
       currency: p.currency || "USD",
@@ -470,6 +495,11 @@ export function createAdminProductService(db: any) {
     }))
 
     await syncProductVariantsToDb(createdProduct.id, hasVariants, variantType, variantsWithProdId)
+
+    if (Array.isArray(input.collectionIds)) {
+      const colService = createCollectionService(db)
+      await colService.syncProductCollections(createdProduct.id, input.collectionIds)
+    }
 
     metaStore.products[createdProduct.id] = {
       sku: cleanSku,
@@ -628,6 +658,11 @@ export function createAdminProductService(db: any) {
     })
 
     await syncProductVariantsToDb(existing.id, hasVariants, variantType, normalizedVariants)
+
+    if (input.collectionIds !== undefined) {
+      const colService = createCollectionService(db)
+      await colService.syncProductCollections(existing.id, input.collectionIds || [])
+    }
 
     const updatedMeta: ProductExtendedMeta = {
       ...currentMeta,

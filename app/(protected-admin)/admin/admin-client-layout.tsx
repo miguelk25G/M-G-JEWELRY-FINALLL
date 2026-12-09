@@ -20,6 +20,7 @@ import {
   ChevronRight,
   Tag,
   FolderOpen,
+  Layers,
   Sparkles,
   Award,
 } from "lucide-react"
@@ -39,6 +40,7 @@ export default function AdminClientLayout({
     { href: "/admin/products", icon: Package, label: "Products" },
     { href: "/admin/best-sellers", icon: Award, label: "Best Sellers & Picks" },
     { href: "/admin/categories", icon: FolderOpen, label: "Categories" },
+    { href: "/admin/collections", icon: Layers, label: "Collections" },
     { href: "/admin/orders", icon: ShoppingCart, label: "Orders" },
     {
       href: "/admin/white-glove",

@@ -11,10 +11,12 @@
     "start": "next start",
     "test:payments": "node --import tsx --test scripts/test-payments.ts scripts/test-payments-postgres.ts",
     "test:best-sellers": "node --import tsx --test scripts/test-best-sellers.ts",
+    "test:collections": "node --import tsx --test scripts/test-categories-collections.ts",
     "test:analytics": "node --import tsx --test scripts/test-analytics.ts",
     "test:checkout": "node --import tsx --test scripts/test-checkout-transactions.ts",
     "db:verify": "node scripts/with-env.js node scripts/verify-db-schema.js",
-    "db:migrate": "node scripts/with-env.js prisma db execute --file prisma/production-migration.sql --schema prisma/schema.prisma"
+    "db:migrate": "node scripts/with-env.js prisma db execute --file prisma/production-migration.sql --schema prisma/schema.prisma",
+    "db:configure-raices": "node scripts/with-env.js node --import tsx scripts/configure-raices-collection.ts"
   },
   "dependencies": {
     "@auth/core": "latest",

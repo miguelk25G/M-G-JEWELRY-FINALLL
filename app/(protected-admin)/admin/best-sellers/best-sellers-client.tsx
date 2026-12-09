@@ -61,15 +61,6 @@ type PerformanceSortKey =
   | "newest_desc"
   | "manual_first"
 
-const CATEGORY_OPTIONS = [
-  { value: "all", label: "All Categories" },
-  { value: "chains", label: "Chains" },
-  { value: "bracelets", label: "Bracelets" },
-  { value: "earrings", label: "Earrings" },
-  { value: "rings", label: "Rings" },
-  { value: "necklaces", label: "Necklaces" },
-]
-
 const DISPLAY_MODE_OPTIONS: Array<{
   value: BestSellersDisplayMode
   title: string
@@ -224,9 +215,15 @@ function renderStorefrontCardBadge(badge: ProductShowcaseBadge) {
 
 export function BestSellersAdminClient({
   initialData,
+  categories = [],
 }: {
   initialData: AdminBestSellersDashboardData
+  categories?: Array<{ value: string; label: string }>
 }) {
+  const categoryFilterOptions = useMemo(
+    () => [{ value: "all", label: "All Categories" }, ...categories],
+    [categories]
+  )
   const router = useRouter()
   const [data, setData] = useState<AdminBestSellersDashboardData>(initialData)
   const [mode, setMode] = useState<BestSellersDisplayMode>(initialData.config.mode)
@@ -904,7 +901,7 @@ export function BestSellersAdminClient({
                       <SelectValue placeholder="Category" />
                     </SelectTrigger>
                     <SelectContent>
-                      {CATEGORY_OPTIONS.map((c) => (
+                      {categoryFilterOptions.map((c) => (
                         <SelectItem key={c.value} value={c.value}>
                           {c.label}
                         </SelectItem>

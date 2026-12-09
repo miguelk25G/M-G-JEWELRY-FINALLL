@@ -10,20 +10,28 @@ import {
   type SaveBestSellersConfigInput,
 } from "@/lib/best-sellers"
 
-function revalidateBestSellersPaths() {
+async function revalidateBestSellersPaths() {
   revalidatePath("/")
   revalidatePath("/collections")
   revalidatePath("/collections/best-sellers")
-  revalidatePath("/collections/chains")
-  revalidatePath("/collections/bracelets")
-  revalidatePath("/collections/earrings")
-  revalidatePath("/collections/rings")
-  revalidatePath("/collections/necklaces")
   revalidatePath("/collections/diamond-rings")
   revalidatePath("/search")
   revalidatePath("/admin")
   revalidatePath("/admin/best-sellers")
   revalidatePath("/admin/products")
+
+  try {
+    const [cols, cats] = await Promise.all([
+      db.collection.findMany({ select: { slug: true } }).catch(() => []),
+      (db as any).category?.findMany({ select: { slug: true } }).catch(() => []) ?? [],
+    ])
+    const slugs = new Set<string>()
+    for (const c of cols || []) if (c?.slug) slugs.add(c.slug)
+    for (const c of cats || []) if (c?.slug) slugs.add(c.slug)
+    for (const s of slugs) revalidatePath(`/collections/${s}`)
+  } catch {
+    // Non-blocking fallback
+  }
 }
 
 export async function saveBestSellersConfigAction(input: SaveBestSellersConfigInput) {
@@ -52,7 +60,7 @@ export async function saveBestSellersConfigAction(input: SaveBestSellersConfigIn
       manualProductIds: sanitizedIds,
     })
 
-    revalidateBestSellersPaths()
+    await revalidateBestSellersPaths()
 
     const refreshed = await service.getAdminDashboardData()
     return {

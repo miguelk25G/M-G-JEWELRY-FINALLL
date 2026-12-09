@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useMemo } from 'react'
-import { Search, SlidersHorizontal, X } from 'lucide-react'
+import { Search, X } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import {
@@ -11,11 +11,16 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Badge } from '@/components/ui/badge'
 import { ProductCard } from '@/components/product/product-card'
 import { useTranslation } from '@/i18n/locale-context'
+import { formatCategoryLabel } from '@/lib/inventory'
 
-const categories = ['all', 'rings', 'chains', 'bracelets', 'earrings', 'necklaces']
+interface SearchCategoryOption {
+  slug: string
+  name: string
+  nameEs?: string
+}
+
 const priceRanges = [
   { value: 'all', label: 'All Prices' },
   { value: '0-3000', label: 'Under $3,000' },
@@ -23,19 +28,43 @@ const priceRanges = [
   { value: '6000-10000', label: '$6,000 - $10,000' },
   { value: '10000+', label: '$10,000+' },
 ]
-const sortOptions = [
-  { value: 'featured', label: 'Featured' },
-  { value: 'newest', label: 'Newest' },
-  { value: 'price-asc', label: 'Price: Low to High' },
-  { value: 'price-desc', label: 'Price: High to Low' },
-]
 
-export function SearchContent({ allProducts = [] }: { allProducts: any[] }) {
-  const { t } = useTranslation()
+export function SearchContent({
+  allProducts = [],
+  categories = [],
+}: {
+  allProducts: any[]
+  categories?: SearchCategoryOption[]
+}) {
+  const { t, locale } = useTranslation()
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('all')
   const [priceRange, setPriceRange] = useState('all')
   const [sortBy, setSortBy] = useState('featured')
+
+  const sortOptions = [
+    { value: 'featured', label: t('search.sortOptions.featured') },
+    { value: 'newest', label: t('search.sortOptions.newest') },
+    { value: 'price-asc', label: t('search.sortOptions.priceAsc') },
+    { value: 'price-desc', label: t('search.sortOptions.priceDesc') },
+  ]
+
+  const categoryOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const c of categories) {
+      map.set(c.slug.toLowerCase(), locale === 'es' ? c.nameEs || c.name : c.name)
+    }
+    for (const p of allProducts) {
+      const slug = String(p.category || '').toLowerCase().trim()
+      if (slug && !map.has(slug)) {
+        map.set(slug, formatCategoryLabel(slug))
+      }
+    }
+    return [
+      { value: 'all', label: t('common.all') },
+      ...Array.from(map.entries()).map(([value, label]) => ({ value, label })),
+    ]
+  }, [categories, allProducts, locale, t])
 
   const filteredProducts = useMemo(() => {
     let results = [...allProducts]
@@ -48,13 +77,16 @@ export function SearchContent({ allProducts = [] }: { allProducts: any[] }) {
           p.name.toLowerCase().includes(lowerQuery) ||
           p.nameEs?.toLowerCase().includes(lowerQuery) ||
           p.category.toLowerCase().includes(lowerQuery) ||
-          p.metalType.toLowerCase().includes(lowerQuery)
+          p.metalType.toLowerCase().includes(lowerQuery) ||
+          p.collectionNames?.toLowerCase().includes(lowerQuery)
       )
     }
 
     // Category filter
     if (category !== 'all') {
-      results = results.filter((p) => p.category === category)
+      results = results.filter(
+        (p) => String(p.category || '').toLowerCase() === category.toLowerCase()
+      )
     }
 
     // Price filter
@@ -75,12 +107,16 @@ export function SearchContent({ allProducts = [] }: { allProducts: any[] }) {
         results.sort((a, b) => b.price - a.price)
         break
       case 'newest':
-        // In real app, would sort by createdAt
+        results.sort((a, b) => {
+          const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0
+          const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0
+          return timeB - timeA
+        })
         break
     }
 
     return results
-  }, [query, category, priceRange, sortBy])
+  }, [allProducts, query, category, priceRange, sortBy])
 
   const clearFilters = () => {
     setQuery('')
@@ -125,13 +161,13 @@ export function SearchContent({ allProducts = [] }: { allProducts: any[] }) {
         <div className="mt-8 flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
           <div className="flex flex-wrap items-center gap-2">
             <Select value={category} onValueChange={setCategory}>
-              <SelectTrigger className="w-32 bg-transparent">
+              <SelectTrigger className="w-36 bg-transparent">
                 <SelectValue placeholder={t('search.category')} />
               </SelectTrigger>
               <SelectContent className="bg-background">
-                {categories.map((cat) => (
-                  <SelectItem key={cat} value={cat}>
-                    {cat === 'all' ? t('common.all') : cat}
+                {categoryOptions.map((cat) => (
+                  <SelectItem key={cat.value} value={cat.value}>
+                    {cat.label}
                   </SelectItem>
                 ))}
               </SelectContent>
