@@ -1,13 +1,13 @@
 "use client"
 
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
-import { createProductAction } from "@/lib/actions/products"
+import { createProductAction, type ProductFormErrorField } from "@/lib/actions/products"
 import {
   ProductVariantsEditor,
   type VariantDraftRow,
@@ -17,8 +17,9 @@ import {
   CollectionsMultiSelect,
   type SelectableCollectionOption,
 } from "@/components/admin/collections-multi-select"
-import { type VariantType } from "@/lib/inventory"
-import { Loader2, ArrowLeft, UploadCloud, Infinity as InfinityIcon, Check } from "lucide-react"
+import { formatAdminErrorMessage, type VariantType } from "@/lib/inventory"
+import { Loader2, ArrowLeft, UploadCloud, Infinity as InfinityIcon, Check, AlertTriangle } from "lucide-react"
+import { toast } from "sonner"
 
 export interface SelectableCategoryOption {
   slug: string
@@ -35,9 +36,31 @@ export function NewProductClient({
   collections: SelectableCollectionOption[]
 }) {
   const router = useRouter()
+  const errorBannerRef = useRef<HTMLDivElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState("")
+  const [errorField, setErrorField] = useState<ProductFormErrorField | null>(null)
+
+  // Controlled form state so failed submissions never clear or reset any field
+  const [name, setName] = useState("")
+  const [nameEs, setNameEs] = useState("")
   const [sku, setSku] = useState("")
+  const [category, setCategory] = useState("")
+  const [description, setDescription] = useState("")
+  const [descriptionEs, setDescriptionEs] = useState("")
+  const [metalColor, setMetalColor] = useState("Yellow Gold")
+  const [material, setMaterial] = useState("14K")
+  const [stoneType, setStoneType] = useState("none")
+  const [price, setPrice] = useState("")
+  const [comparePrice, setComparePrice] = useState("")
+  const [weight, setWeight] = useState("")
+  const [length, setLength] = useState("")
+  const [sizes, setSizes] = useState("")
+  const [imageUrls, setImageUrls] = useState("")
+  const [selectedFileName, setSelectedFileName] = useState("")
+
   const [stockMode, setStockMode] = useState<"limited" | "unlimited">("limited")
   const [inventoryQty, setInventoryQty] = useState<number>(1)
   const [selectedCollectionIds, setSelectedCollectionIds] = useState<string[]>([])
@@ -47,22 +70,83 @@ export function NewProductClient({
   const [variantType, setVariantType] = useState<VariantType>("length")
   const [variants, setVariants] = useState<VariantDraftRow[]>([])
 
+  const showValidationError = (
+    rawError: unknown,
+    field?: ProductFormErrorField | null,
+    fallback = "Unable to save product. Please review the form and try again."
+  ) => {
+    const cleanMsg = formatAdminErrorMessage(rawError, fallback)
+    setError(cleanMsg)
+    setErrorField(field ?? null)
+    toast.error(cleanMsg)
+    requestAnimationFrame(() => {
+      errorBannerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })
+    })
+  }
+
   const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
     setError("")
+    setErrorField(null)
+
+    if (!name.trim()) {
+      showValidationError("Product name is required.", "name")
+      return
+    }
+    if (!category.trim()) {
+      showValidationError("Please select a product category.", "category")
+      return
+    }
+    if (!description.trim()) {
+      showValidationError("Product description is required.", "description")
+      return
+    }
 
     if (hasVariants) {
       const variantErrors = validateVariantDrafts(variants)
       if (variantErrors.length > 0) {
-        setError(variantErrors[0])
+        showValidationError(variantErrors[0], "variants")
         return
       }
+    } else {
+      const parsedPrice = Number(price)
+      if (!price.trim() || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+        showValidationError("Selling price must be greater than $0.00 USD.", "price")
+        return
+      }
+    }
+
+    const attachedFile = fileInputRef.current?.files?.[0]
+    if (!attachedFile && !imageUrls.trim()) {
+      showValidationError(
+        "At least one product image (uploaded file or image URL) is required.",
+        "images"
+      )
+      return
     }
 
     setIsSubmitting(true)
 
     try {
-      const formData = new FormData(e.currentTarget)
+      const formData = new FormData()
+      formData.set("name", name.trim())
+      formData.set("nameEs", nameEs.trim())
+      formData.set("sku", sku.trim())
+      formData.set("category", category)
+      formData.set("description", description.trim())
+      formData.set("descriptionEs", descriptionEs.trim())
+      formData.set("metalColor", metalColor.trim() || "Yellow Gold")
+      formData.set("material", material.trim())
+      formData.set("stoneType", stoneType.trim() || "none")
+      formData.set("price", price)
+      formData.set("comparePrice", comparePrice)
+      formData.set("weight", weight)
+      formData.set("length", length)
+      formData.set("sizes", sizes)
+      formData.set("imageUrls", imageUrls.trim())
+      if (attachedFile && attachedFile.size > 0) {
+        formData.set("image", attachedFile)
+      }
       formData.set("stockMode", stockMode)
       formData.set("inventoryQty", stockMode === "unlimited" ? "-1" : String(Math.max(0, inventoryQty)))
       formData.set("hasVariants", hasVariants ? "true" : "false")
@@ -71,13 +155,27 @@ export function NewProductClient({
       if (hasVariants) {
         formData.set("variantsJson", JSON.stringify(variants))
       }
-      await createProductAction(formData)
-      // router.push is handled by the server action's redirect
-    } catch (err: any) {
-      if (err?.message && !String(err.message).includes("NEXT_REDIRECT")) {
-        setError(err.message || "Failed to create product")
-        setIsSubmitting(false)
+
+      const res = await createProductAction(formData)
+      if (res && res.success) {
+        toast.success(`Product "${res.product?.name || name.trim()}" created successfully.`)
+        router.push("/admin/products")
+        router.refresh()
+        return
       }
+
+      showValidationError(
+        res?.error || "Failed to create product. Please review your form entries and try again.",
+        res?.field ?? null
+      )
+      setIsSubmitting(false)
+    } catch (err: any) {
+      showValidationError(
+        err,
+        null,
+        "Unable to save the product due to a server error. Your form entries have been preserved—please try again."
+      )
+      setIsSubmitting(false)
     }
   }
 
@@ -93,7 +191,7 @@ export function NewProductClient({
         </div>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-6">
+      <form onSubmit={handleSubmit} className="space-y-6" noValidate>
         <Card>
           <CardHeader>
             <CardTitle>Product Details</CardTitle>
@@ -101,17 +199,44 @@ export function NewProductClient({
           </CardHeader>
           <CardContent className="space-y-4">
             {error && (
-              <div className="p-3 rounded-lg bg-red-500/10 text-red-500 text-sm">{error}</div>
+              <div
+                ref={errorBannerRef}
+                role="alert"
+                className="p-3.5 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-sm flex items-start gap-2.5"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-medium text-red-300">Could not save product</p>
+                  <p>{error}</p>
+                </div>
+              </div>
             )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-2">
-                <Label htmlFor="name">Product Name (English)</Label>
-                <Input id="name" name="name" required placeholder="e.g. 10K Yellow Gold Rope Chain" />
+                <Label htmlFor="name">Product Name (English) *</Label>
+                <Input
+                  id="name"
+                  name="name"
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value)
+                    if (errorField === "name") setErrorField(null)
+                  }}
+                  required
+                  placeholder="e.g. 10K Yellow Gold Rope Chain"
+                  className={errorField === "name" ? "border-red-500 focus-visible:ring-red-500" : undefined}
+                />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="nameEs">Product Name (Spanish)</Label>
-                <Input id="nameEs" name="nameEs" placeholder="e.g. Cadena Rope de Oro Amarillo 10K" />
+                <Input
+                  id="nameEs"
+                  name="nameEs"
+                  value={nameEs}
+                  onChange={(e) => setNameEs(e.target.value)}
+                  placeholder="e.g. Cadena Rope de Oro Amarillo 10K"
+                />
               </div>
             </div>
 
@@ -122,23 +247,36 @@ export function NewProductClient({
                   id="sku"
                   name="sku"
                   value={sku}
-                  onChange={(e) => setSku(e.target.value)}
+                  onChange={(e) => {
+                    setSku(e.target.value)
+                    if (errorField === "sku") setErrorField(null)
+                  }}
                   placeholder="e.g. MG-ROPE-10K"
-                  className="font-mono"
+                  className={`font-mono ${errorField === "sku" ? "border-red-500 focus-visible:ring-red-500" : ""}`}
                 />
+                {errorField === "sku" && (
+                  <p className="text-xs text-red-400">
+                    Each active product must have a unique SKU.
+                  </p>
+                )}
               </div>
               <div className="space-y-2">
                 <Label htmlFor="category">Category *</Label>
                 <select
                   id="category"
                   name="category"
+                  value={category}
                   onChange={(e) => {
                     const val = e.target.value
+                    setCategory(val)
+                    if (errorField === "category") setErrorField(null)
                     if (val === "chains" || val === "necklaces") setVariantType("length")
                     else if (val === "rings") setVariantType("ring_size")
                     else if (val === "bracelets") setVariantType("bracelet_size")
                   }}
-                  className="flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+                  className={`flex h-10 w-full items-center justify-between rounded-md border bg-background px-3 py-2 text-sm ring-offset-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 ${
+                    errorField === "category" ? "border-red-500" : "border-input"
+                  }`}
                   required
                 >
                   <option value="">Select Category...</option>
@@ -163,27 +301,65 @@ export function NewProductClient({
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="description">Description (English)</Label>
-              <Textarea id="description" name="description" required placeholder="Beautiful diamond bracelet or solid gold chain..." rows={3} />
+              <Label htmlFor="description">Description (English) *</Label>
+              <Textarea
+                id="description"
+                name="description"
+                value={description}
+                onChange={(e) => {
+                  setDescription(e.target.value)
+                  if (errorField === "description") setErrorField(null)
+                }}
+                required
+                placeholder="Beautiful diamond bracelet or solid gold chain..."
+                rows={3}
+                className={errorField === "description" ? "border-red-500 focus-visible:ring-red-500" : undefined}
+              />
             </div>
 
             <div className="space-y-2">
               <Label htmlFor="descriptionEs">Description (Spanish, Optional)</Label>
-              <Textarea id="descriptionEs" name="descriptionEs" placeholder="Descripción en español (opcional)..." rows={2} />
+              <Textarea
+                id="descriptionEs"
+                name="descriptionEs"
+                value={descriptionEs}
+                onChange={(e) => setDescriptionEs(e.target.value)}
+                placeholder="Descripción en español (opcional)..."
+                rows={2}
+              />
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="metalColor">Metal Color</Label>
-                <Input id="metalColor" name="metalColor" required defaultValue="Yellow Gold" placeholder="Yellow Gold, White Gold, Rose Gold..." />
+                <Input
+                  id="metalColor"
+                  name="metalColor"
+                  required
+                  value={metalColor}
+                  onChange={(e) => setMetalColor(e.target.value)}
+                  placeholder="Yellow Gold, White Gold, Rose Gold..."
+                />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="material">Material / Karat</Label>
-                <Input id="material" name="material" defaultValue="14K" placeholder="10K, 14K, 18K..." />
+                <Input
+                  id="material"
+                  name="material"
+                  value={material}
+                  onChange={(e) => setMaterial(e.target.value)}
+                  placeholder="10K, 14K, 18K..."
+                />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="stoneType">Stone Type</Label>
-                <Input id="stoneType" name="stoneType" defaultValue="none" placeholder="none, natural, lab" />
+                <Input
+                  id="stoneType"
+                  name="stoneType"
+                  value={stoneType}
+                  onChange={(e) => setStoneType(e.target.value)}
+                  placeholder="none, natural, lab"
+                />
               </div>
             </div>
 
@@ -205,27 +381,74 @@ export function NewProductClient({
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                   <div className="space-y-2">
-                    <Label htmlFor="price">Selling Price ($ USD)</Label>
-                    <Input id="price" name="price" type="number" step="0.01" min="0.01" required={!hasVariants} placeholder="1999.99" />
+                    <Label htmlFor="price">Selling Price ($ USD) *</Label>
+                    <Input
+                      id="price"
+                      name="price"
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={price}
+                      onChange={(e) => {
+                        setPrice(e.target.value)
+                        if (errorField === "price") setErrorField(null)
+                      }}
+                      required={!hasVariants}
+                      placeholder="1999.99"
+                      className={errorField === "price" ? "border-red-500 focus-visible:ring-red-500" : undefined}
+                    />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="comparePrice">Compare-at Price ($ USD, Optional)</Label>
-                    <Input id="comparePrice" name="comparePrice" type="number" step="0.01" min="0" placeholder="2499.99" />
+                    <Input
+                      id="comparePrice"
+                      name="comparePrice"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={comparePrice}
+                      onChange={(e) => setComparePrice(e.target.value)}
+                      placeholder="2499.99"
+                    />
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="weight">Weight (grams, optional)</Label>
-                    <Input id="weight" name="weight" type="number" step="0.01" min="0" placeholder="e.g. 12.5" />
+                    <Input
+                      id="weight"
+                      name="weight"
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={weight}
+                      onChange={(e) => setWeight(e.target.value)}
+                      placeholder="e.g. 12.5"
+                    />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="length">Length (inches, optional)</Label>
-                    <Input id="length" name="length" type="number" step="0.1" min="0" placeholder="e.g. 20" />
+                    <Input
+                      id="length"
+                      name="length"
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      value={length}
+                      onChange={(e) => setLength(e.target.value)}
+                      placeholder="e.g. 20"
+                    />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="sizes">Available Sizes (comma-separated, same price)</Label>
-                    <Input id="sizes" name="sizes" placeholder="e.g. 6, 7, 8" />
+                    <Input
+                      id="sizes"
+                      name="sizes"
+                      value={sizes}
+                      onChange={(e) => setSizes(e.target.value)}
+                      placeholder="e.g. 6, 7, 8"
+                    />
                   </div>
                 </div>
               </>
@@ -301,9 +524,9 @@ export function NewProductClient({
           </Card>
         )}
 
-        <Card>
+        <Card className={errorField === "images" ? "border-red-500/60" : undefined}>
           <CardHeader>
-            <CardTitle>Product Image</CardTitle>
+            <CardTitle>Product Image *</CardTitle>
             <CardDescription>Upload a high-quality picture of your jewelry</CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
@@ -312,17 +535,37 @@ export function NewProductClient({
               <div className="space-y-2">
                 <p className="text-sm font-medium">Upload Product Photo</p>
                 <Input
+                  ref={fileInputRef}
                   id="image"
                   name="image"
                   type="file"
                   accept="image/*"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    setSelectedFileName(f ? f.name : "")
+                    if (f && errorField === "images") setErrorField(null)
+                  }}
                   className="max-w-[250px] mx-auto cursor-pointer"
                 />
+                {selectedFileName && (
+                  <p className="text-xs text-muted-foreground">
+                    Attached file: <span className="font-medium text-foreground">{selectedFileName}</span>
+                  </p>
+                )}
               </div>
             </div>
             <div className="space-y-2">
               <Label htmlFor="imageUrls">Or Image URL (Optional if file uploaded above)</Label>
-              <Input id="imageUrls" name="imageUrls" placeholder="https://..." />
+              <Input
+                id="imageUrls"
+                name="imageUrls"
+                value={imageUrls}
+                onChange={(e) => {
+                  setImageUrls(e.target.value)
+                  if (e.target.value.trim() && errorField === "images") setErrorField(null)
+                }}
+                placeholder="https://..."
+              />
             </div>
           </CardContent>
         </Card>

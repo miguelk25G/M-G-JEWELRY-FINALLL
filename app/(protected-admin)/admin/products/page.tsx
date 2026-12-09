@@ -10,10 +10,14 @@ export default async function ProductsPage() {
   const categoryService = createCategoryService(db)
   const collectionService = createCollectionService(db)
 
-  const [dbProducts, metaStore, categories, collections] = await Promise.all([
+  const [dbProducts, dbDeletedProducts, metaStore, categories, collections] = await Promise.all([
     db.product.findMany({
       where: { NOT: { slug: { startsWith: "deleted-" } } },
       orderBy: { createdAt: "desc" },
+    }),
+    db.product.findMany({
+      where: { slug: { startsWith: "deleted-" } },
+      orderBy: { updatedAt: "desc" },
     }),
     productService.getCatalogMetadata(),
     categoryService.listCategories({
@@ -24,17 +28,22 @@ export default async function ProductsPage() {
     collectionService.listCollections({ activeOnly: false, includeLegacy: false }),
   ])
 
-  const collectionsMap = await collectionService.getProductCollectionsMap(
-    dbProducts.map((p) => p.id)
-  )
+  const allProductIds = [...dbProducts, ...dbDeletedProducts].map((p) => p.id)
+  const collectionsMap = await collectionService.getProductCollectionsMap(allProductIds)
 
-  const formattedProducts = await Promise.all(
-    dbProducts.map((p) => productService.formatProductForAdmin(p, metaStore, collectionsMap))
-  )
+  const [formattedProducts, formattedDeletedProducts] = await Promise.all([
+    Promise.all(
+      dbProducts.map((p) => productService.formatProductForAdmin(p, metaStore, collectionsMap))
+    ),
+    Promise.all(
+      dbDeletedProducts.map((p) => productService.formatProductForAdmin(p, metaStore, collectionsMap))
+    ),
+  ])
 
   return (
     <ProductsClient
       initialProducts={formattedProducts}
+      initialDeletedProducts={formattedDeletedProducts}
       initialLowStockThreshold={metaStore.lowStockThreshold}
       categories={categories.map((c) => ({
         value: c.slug,

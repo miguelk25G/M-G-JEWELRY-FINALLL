@@ -48,18 +48,27 @@ export default async function ProductPage({ params }: Props) {
   const productService = createAdminProductService(db)
   const metaStore = await productService.getCatalogMetadata()
 
-  // Fallback: if accessed by custom SKU or variant SKU, resolve matching active product
+  // Fallback: if accessed by custom SKU or variant SKU, resolve matching active non-deleted product
   if (!product) {
     const lowerSlug = slug.toLowerCase()
-    const matchedProductId = Object.entries(metaStore.products).find(([, meta]) => {
-      if (meta?.sku && meta.sku.toLowerCase() === lowerSlug) return true
-      if (Array.isArray(meta?.variants)) {
-        return meta.variants.some((v) => v?.sku && v.sku.toLowerCase() === lowerSlug)
-      }
-      return false
-    })?.[0]
-    if (matchedProductId) {
-      product = await db.product.findUnique({ where: { id: matchedProductId } })
+    const matchedProductIds = Object.entries(metaStore.products)
+      .filter(([, meta]) => {
+        if (meta?.deletedAt) return false
+        if (meta?.sku && meta.sku.toLowerCase() === lowerSlug) return true
+        if (Array.isArray(meta?.variants)) {
+          return meta.variants.some((v) => v?.sku && v.sku.toLowerCase() === lowerSlug)
+        }
+        return false
+      })
+      .map(([id]) => id)
+    if (matchedProductIds.length > 0) {
+      product = await db.product.findFirst({
+        where: {
+          id: { in: matchedProductIds },
+          isActive: true,
+          NOT: { slug: { startsWith: "deleted-" } },
+        },
+      })
     }
   }
 

@@ -1,6 +1,7 @@
 import {
   CATALOG_METADATA_SETTINGS_ID,
   DEFAULT_LOW_STOCK_THRESHOLD,
+  DELETED_SLUG_PREFIX,
   type CatalogMetadataStore,
   type ProductExtendedMeta,
   type ProductVariantInput,
@@ -13,6 +14,7 @@ import {
   formatCategoryLabel,
   getAdminStockDisplay,
   getStockMode,
+  isSoftDeletedSlug,
   isUnlimitedStock,
   normalizeCategory,
   normalizeInventoryInput,
@@ -80,6 +82,25 @@ export interface UpdateInventoryInput {
   adjustDelta?: number
   lowStockThreshold?: number | string | null
   variantStocks?: VariantInventoryUpdate[]
+}
+
+export interface ActiveSkuOwner {
+  productId: string
+  productName: string
+  sku: string
+  source: "product" | "variant"
+}
+
+function slugifyProductName(raw: string, fallbackId?: string): string {
+  const cleaned = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+  if (cleaned && !cleaned.startsWith(DELETED_SLUG_PREFIX)) {
+    return cleaned
+  }
+  return fallbackId ? `product-${fallbackId.slice(-6)}` : `product-${Date.now()}`
 }
 
 function parseOptionalPositiveFloat(val: number | string | null | undefined, fieldName: string, allowZero = false): number | null {
@@ -239,32 +260,79 @@ export function createAdminProductService(db: any) {
     }
   }
 
-  async function collectExternalSkus(
+  function pruneOrphanedMetadata(
+    metaStore: CatalogMetadataStore,
+    existingProductIds: Set<string> | null
+  ): boolean {
+    if (!existingProductIds || !metaStore?.products) return false
+    let pruned = false
+    for (const prodId of Object.keys(metaStore.products)) {
+      if (!existingProductIds.has(prodId)) {
+        delete metaStore.products[prodId]
+        pruned = true
+      }
+    }
+    return pruned
+  }
+
+  async function collectActiveSkus(
     excludeProductId: string | null,
     metaStore: CatalogMetadataStore
-  ): Promise<Set<string>> {
-    const skus = new Set<string>()
-    for (const [prodId, meta] of Object.entries(metaStore.products || {})) {
-      if (excludeProductId && prodId === excludeProductId) continue
-      if (meta?.sku && meta.sku.trim()) {
-        skus.add(meta.sku.trim().toLowerCase())
-      }
-      if (meta?.variantSkus && typeof meta.variantSkus === "object") {
-        for (const vSku of Object.values(meta.variantSkus)) {
-          if (vSku && String(vSku).trim()) {
-            skus.add(String(vSku).trim().toLowerCase())
+  ): Promise<{
+    skuSet: Set<string>
+    skuOwners: Map<string, ActiveSkuOwner>
+    existingProductIds: Set<string> | null
+  }> {
+    const skuSet = new Set<string>()
+    const skuOwners = new Map<string, ActiveSkuOwner>()
+    let existingProductIds: Set<string> | null = null
+    let activeProductsById: Map<string, { id: string; name: string; slug: string }> | null = null
+
+    if (db.product && typeof db.product.findMany === "function") {
+      try {
+        const rows = await db.product.findMany({
+          select: { id: true, name: true, slug: true, isActive: true },
+        })
+        if (Array.isArray(rows)) {
+          existingProductIds = new Set<string>()
+          activeProductsById = new Map<string, { id: string; name: string; slug: string }>()
+          for (const row of rows) {
+            if (!row?.id) continue
+            existingProductIds.add(row.id)
+            if (Boolean(row.isActive) && !isSoftDeletedSlug(row.slug)) {
+              activeProductsById.set(row.id, {
+                id: row.id,
+                name: String(row.name || row.slug || "Another product"),
+                slug: String(row.slug || ""),
+              })
+            }
           }
         }
-      }
-      if (Array.isArray(meta?.variants)) {
-        for (const v of meta.variants) {
-          if (v?.sku && String(v.sku).trim()) {
-            skus.add(String(v.sku).trim().toLowerCase())
-          }
-        }
+      } catch {
+        existingProductIds = null
+        activeProductsById = null
       }
     }
 
+    const recordSku = (
+      rawSku: string | null | undefined,
+      owner: { productId: string; productName: string; slug?: string; source: "product" | "variant" }
+    ) => {
+      const resolved = resolveRealProductSku(rawSku, owner.slug)
+      if (!resolved) return
+      const key = resolved.toLowerCase()
+      skuSet.add(key)
+      if (!skuOwners.has(key)) {
+        skuOwners.set(key, {
+          productId: owner.productId,
+          productName: owner.productName,
+          sku: resolved,
+          source: owner.source,
+        })
+      }
+    }
+
+    const productIdsWithDbVariants = new Set<string>()
     if (db.productVariant && typeof db.productVariant.findMany === "function") {
       try {
         const dbVars = await db.productVariant.findMany({
@@ -272,8 +340,21 @@ export function createAdminProductService(db: any) {
         })
         if (Array.isArray(dbVars)) {
           for (const v of dbVars) {
+            if (!v?.productId) continue
+            if (excludeProductId && v.productId === excludeProductId) continue
+            if (activeProductsById !== null && !activeProductsById.has(v.productId)) {
+              // Exclude variants of soft-deleted, inactive, or nonexistent products
+              continue
+            }
+            productIdsWithDbVariants.add(v.productId)
+            const activeProd = activeProductsById?.get(v.productId)
             if (v?.sku && String(v.sku).trim()) {
-              skus.add(String(v.sku).trim().toLowerCase())
+              recordSku(String(v.sku), {
+                productId: v.productId,
+                productName: activeProd?.name || "Another product",
+                slug: activeProd?.slug,
+                source: "variant",
+              })
             }
           }
         }
@@ -282,7 +363,90 @@ export function createAdminProductService(db: any) {
       }
     }
 
-    return skus
+    for (const [prodId, meta] of Object.entries(metaStore.products || {})) {
+      if (excludeProductId && prodId === excludeProductId) continue
+      if (meta?.deletedAt) continue
+
+      if (activeProductsById !== null && !activeProductsById.has(prodId)) {
+        // Ignore orphaned metadata entries (hard-deleted products), soft-deleted products, and inactive products
+        continue
+      }
+
+      const activeProd = activeProductsById?.get(prodId)
+      const productName = activeProd?.name || "Another product"
+
+      if (meta?.sku && meta.sku.trim()) {
+        recordSku(meta.sku, {
+          productId: prodId,
+          productName,
+          slug: activeProd?.slug,
+          source: "product",
+        })
+      }
+
+      if (!productIdsWithDbVariants.has(prodId)) {
+        if (meta?.variantSkus && typeof meta.variantSkus === "object") {
+          for (const vSku of Object.values(meta.variantSkus)) {
+            if (vSku && String(vSku).trim()) {
+              recordSku(String(vSku), {
+                productId: prodId,
+                productName,
+                slug: activeProd?.slug,
+                source: "variant",
+              })
+            }
+          }
+        }
+        if (meta?.hasVariants && Array.isArray(meta?.variants)) {
+          for (const v of meta.variants) {
+            if (v?.sku && String(v.sku).trim()) {
+              recordSku(String(v.sku), {
+                productId: prodId,
+                productName,
+                slug: activeProd?.slug,
+                source: "variant",
+              })
+            }
+          }
+        }
+      }
+    }
+
+    return { skuSet, skuOwners, existingProductIds }
+  }
+
+  async function collectProductOwnSkus(
+    productId: string,
+    slug: string | null | undefined,
+    metaStore: CatalogMetadataStore
+  ): Promise<string[]> {
+    const owned: string[] = []
+    const seen = new Set<string>()
+    const add = (raw?: string | null) => {
+      const resolved = resolveRealProductSku(raw, slug)
+      if (!resolved) return
+      const key = resolved.toLowerCase()
+      if (!seen.has(key)) {
+        seen.add(key)
+        owned.push(resolved)
+      }
+    }
+
+    const prodMeta = metaStore.products[productId] || {}
+    add(prodMeta.sku)
+
+    const { hasVariants, variants } = await getProductVariants(productId, metaStore)
+    if (hasVariants && variants.length > 0) {
+      for (const v of variants) {
+        add(v.sku)
+      }
+    } else if (prodMeta.variantSkus && typeof prodMeta.variantSkus === "object") {
+      for (const vSku of Object.values(prodMeta.variantSkus)) {
+        add(vSku)
+      }
+    }
+
+    return owned
   }
 
   async function formatProductForAdmin(
@@ -335,6 +499,7 @@ export function createAdminProductService(db: any) {
     const stockDisplay = getAdminStockDisplay(effectiveStock, threshold)
     const realSku = resolveRealProductSku(prodMeta.sku, p.slug)
     const variantSkus = normalizeVariantSkusMap(prodMeta.variantSkus, p.slug)
+    const deleted = isSoftDeletedSlug(p.slug)
 
     return {
       id: p.id,
@@ -367,10 +532,13 @@ export function createAdminProductService(db: any) {
       variants,
       images: imagesList,
       image: imagesList[0] || "/placeholder.svg",
-      isActive: Boolean(p.isActive),
+      isActive: deleted ? false : Boolean(p.isActive),
+      isDeleted: deleted,
+      deletedAt: deleted ? prodMeta.deletedAt || (p.updatedAt ? new Date(p.updatedAt).toISOString() : null) : null,
+      originalSlug: prodMeta.deletedOriginalSlug || null,
       isFeatured: Boolean(p.isFeatured),
       isBestSeller: Boolean(p.isBestSeller),
-      status: p.isActive ? "Active" : "Inactive",
+      status: deleted ? "Deleted" : p.isActive ? "Active" : "Inactive",
       stock: effectiveStock,
       stockMode: getStockMode(effectiveStock),
       isUnlimited: isUnlimitedStock(effectiveStock),
@@ -398,13 +566,9 @@ export function createAdminProductService(db: any) {
       throw new Error("At least one product image is required.")
     }
 
-    const baseSlug =
-      (input.slug ? String(input.slug).trim() : "") ||
-      name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "-")
-        .replace(/^-+|-+$/g, "") ||
-      `product-${Date.now()}`
+    const rawBaseSlug =
+      (input.slug ? String(input.slug).trim() : "") || slugifyProductName(name)
+    const baseSlug = isSoftDeletedSlug(rawBaseSlug) ? slugifyProductName(name) : rawBaseSlug
 
     const existingSlug =
       db.product && typeof db.product.findUnique === "function"
@@ -412,8 +576,12 @@ export function createAdminProductService(db: any) {
         : null
     const finalSlug = existingSlug ? `${baseSlug}-${Date.now().toString().slice(-4)}` : baseSlug
 
+    const isActive = input.isActive !== undefined ? Boolean(input.isActive) : true
+    const isFeatured = Boolean(input.isFeatured)
+    const isBestSeller = Boolean(input.isBestSeller)
+
     const metaStore = await getCatalogMetadata()
-    const externalSkus = await collectExternalSkus(null, metaStore)
+    const activeSkus = await collectActiveSkus(null, metaStore)
 
     const hasVariants = Boolean(input.hasVariants)
     const variantType = normalizeVariantType(input.variantType)
@@ -429,7 +597,8 @@ export function createAdminProductService(db: any) {
     if (hasVariants) {
       normalizedVariants = validateAndNormalizeVariants(input.variants, variantType, {
         slug: finalSlug,
-        existingExternalSkus: externalSkus,
+        existingExternalSkus: isActive ? activeSkus.skuSet : undefined,
+        existingExternalSkuOwners: isActive ? activeSkus.skuOwners : undefined,
       })
       const agg = computeAggregateProductStateFromVariants(normalizedVariants)
       price = agg.price
@@ -449,6 +618,16 @@ export function createAdminProductService(db: any) {
       inventoryQty = normalizeInventoryInput(input.stockMode || "limited", input.inventoryQty ?? 1)
       sizesList = parseStringList(input.sizes)
       variantSkusMap = normalizeVariantSkusMap(input.variantSkus, finalSlug)
+      if (isActive) {
+        for (const [optLabel, vSku] of Object.entries(variantSkusMap)) {
+          const owner = activeSkus.skuOwners.get(vSku.toLowerCase())
+          if (owner) {
+            throw new Error(
+              `Variant SKU "${vSku}" (${optLabel}) is already assigned to active product "${owner.productName}". Please enter a unique SKU or update the existing product.`
+            )
+          }
+        }
+      }
     }
 
     const materialStr = String(input.material ?? input.karat ?? "").trim()
@@ -456,13 +635,16 @@ export function createAdminProductService(db: any) {
       input.metalColor ?? input.metalType ?? "Yellow Gold"
     ).trim()
     const stoneTypeStr = String(input.stoneType ?? "none").trim() || "none"
-    const isActive = input.isActive !== undefined ? Boolean(input.isActive) : true
-    const isFeatured = Boolean(input.isFeatured)
-    const isBestSeller = Boolean(input.isBestSeller)
 
     const cleanSku = resolveRealProductSku(input.sku, finalSlug) || undefined
-    if (cleanSku && externalSkus.has(cleanSku.toLowerCase())) {
-      throw new Error(`SKU "${cleanSku}" is already assigned to another product.`)
+    if (isActive && cleanSku && activeSkus.skuSet.has(cleanSku.toLowerCase())) {
+      const owner = activeSkus.skuOwners.get(cleanSku.toLowerCase())
+      if (owner?.productName) {
+        throw new Error(
+          `SKU "${cleanSku}" is already assigned to active product "${owner.productName}". Please enter a unique SKU or edit/delete the existing product first.`
+        )
+      }
+      throw new Error(`SKU "${cleanSku}" is already assigned to another active product.`)
     }
 
     const createdProduct = await db.product.create({
@@ -501,6 +683,7 @@ export function createAdminProductService(db: any) {
       await colService.syncProductCollections(createdProduct.id, input.collectionIds)
     }
 
+    pruneOrphanedMetadata(metaStore, activeSkus.existingProductIds)
     metaStore.products[createdProduct.id] = {
       sku: cleanSku,
       variantSkus: Object.keys(variantSkusMap).length > 0 ? variantSkusMap : undefined,
@@ -534,6 +717,10 @@ export function createAdminProductService(db: any) {
       throw new Error("Product not found.")
     }
 
+    if (isSoftDeletedSlug(existing.slug)) {
+      throw new Error("This product is currently deleted. Restore it from the Deleted tab before editing.")
+    }
+
     const name = String(input.name || "").trim()
     if (!name) {
       throw new Error("Product name is required.")
@@ -553,9 +740,18 @@ export function createAdminProductService(db: any) {
       throw new Error("At least one product image is required.")
     }
 
+    const isActive =
+      input.isActive !== undefined ? Boolean(input.isActive) : Boolean(existing.isActive)
+    const isFeatured =
+      input.isFeatured !== undefined ? Boolean(input.isFeatured) : Boolean(existing.isFeatured)
+    const isBestSeller =
+      input.isBestSeller !== undefined
+        ? Boolean(input.isBestSeller)
+        : Boolean(existing.isBestSeller)
+
     const metaStore = await getCatalogMetadata()
     const currentMeta = metaStore.products[existing.id] || {}
-    const externalSkus = await collectExternalSkus(existing.id, metaStore)
+    const activeSkus = await collectActiveSkus(existing.id, metaStore)
 
     const hasVariants =
       input.hasVariants !== undefined
@@ -580,7 +776,8 @@ export function createAdminProductService(db: any) {
         input.variants !== undefined ? input.variants : currentMeta.variants || []
       normalizedVariants = validateAndNormalizeVariants(variantsToValidate, variantType, {
         slug: existing.slug,
-        existingExternalSkus: externalSkus,
+        existingExternalSkus: isActive ? activeSkus.skuSet : undefined,
+        existingExternalSkuOwners: isActive ? activeSkus.skuOwners : undefined,
       }).map((v) => ({
         ...v,
         productId: existing.id,
@@ -606,6 +803,16 @@ export function createAdminProductService(db: any) {
       const rawVariantSkus =
         input.variantSkus !== undefined ? input.variantSkus : currentMeta.variantSkus
       cleanVariantSkus = normalizeVariantSkusMap(rawVariantSkus, existing.slug)
+      if (isActive) {
+        for (const [optLabel, vSku] of Object.entries(cleanVariantSkus)) {
+          const owner = activeSkus.skuOwners.get(vSku.toLowerCase())
+          if (owner) {
+            throw new Error(
+              `Variant SKU "${vSku}" (${optLabel}) is already assigned to active product "${owner.productName}". Please enter a unique SKU or update the existing product.`
+            )
+          }
+        }
+      }
     }
 
     const materialStr = String(input.material ?? input.karat ?? existing.karat ?? "").trim()
@@ -614,19 +821,16 @@ export function createAdminProductService(db: any) {
     ).trim()
     const stoneTypeStr = String(input.stoneType ?? existing.stoneType ?? "none").trim() || "none"
 
-    const isActive =
-      input.isActive !== undefined ? Boolean(input.isActive) : Boolean(existing.isActive)
-    const isFeatured =
-      input.isFeatured !== undefined ? Boolean(input.isFeatured) : Boolean(existing.isFeatured)
-    const isBestSeller =
-      input.isBestSeller !== undefined
-        ? Boolean(input.isBestSeller)
-        : Boolean(existing.isBestSeller)
-
     const rawSku = input.sku !== undefined ? input.sku : currentMeta.sku
     const cleanSku = resolveRealProductSku(rawSku, existing.slug) || undefined
-    if (cleanSku && externalSkus.has(cleanSku.toLowerCase())) {
-      throw new Error(`SKU "${cleanSku}" is already assigned to another product.`)
+    if (isActive && cleanSku && activeSkus.skuSet.has(cleanSku.toLowerCase())) {
+      const owner = activeSkus.skuOwners.get(cleanSku.toLowerCase())
+      if (owner?.productName) {
+        throw new Error(
+          `SKU "${cleanSku}" is already assigned to active product "${owner.productName}". Please enter a unique SKU or edit/delete the existing product first.`
+        )
+      }
+      throw new Error(`SKU "${cleanSku}" is already assigned to another active product.`)
     }
 
     // Update the existing product record in the database while strictly preserving id and slug (URL)
@@ -686,6 +890,7 @@ export function createAdminProductService(db: any) {
       metaStore.lowStockThreshold = updatedMeta.lowStockThreshold
     }
 
+    pruneOrphanedMetadata(metaStore, activeSkus.existingProductIds)
     metaStore.products[existing.id] = updatedMeta
     await saveCatalogMetadata(metaStore)
 
@@ -805,15 +1010,203 @@ export function createAdminProductService(db: any) {
       throw new Error("Product not found.")
     }
 
+    if (isSoftDeletedSlug(existing.slug)) {
+      throw new Error("This product is deleted. Use Restore in the Deleted tab to bring it back to the catalog.")
+    }
+
+    const metaStore = await getCatalogMetadata()
+
+    if (isActive) {
+      const activeSkus = await collectActiveSkus(existing.id, metaStore)
+      const ownSkus = await collectProductOwnSkus(existing.id, existing.slug, metaStore)
+      for (const ownSku of ownSkus) {
+        const owner = activeSkus.skuOwners.get(ownSku.toLowerCase())
+        if (owner) {
+          throw new Error(
+            `Cannot activate "${existing.name}": SKU "${ownSku}" is already assigned to active product "${owner.productName}". Edit this product's SKU before activating.`
+          )
+        }
+      }
+    }
+
     const updatedProduct = await db.product.update({
       where: { id: existing.id },
       data: { isActive: Boolean(isActive) },
     })
 
-    const formatted = await formatProductForAdmin(updatedProduct)
+    const formatted = await formatProductForAdmin(updatedProduct, metaStore)
     return {
       success: true,
       product: formatted,
+    }
+  }
+
+  async function softDeleteProduct(productId: string) {
+    if (!productId) {
+      throw new Error("Product ID is required.")
+    }
+
+    const existing = await db.product.findUnique({
+      where: { id: productId },
+    })
+
+    if (!existing) {
+      throw new Error("Product not found.")
+    }
+
+    const metaStore = await getCatalogMetadata()
+    if (isSoftDeletedSlug(existing.slug)) {
+      const formatted = await formatProductForAdmin(existing, metaStore)
+      return {
+        success: true,
+        product: formatted,
+        previousSlug: existing.slug,
+        category: existing.category,
+        alreadyDeleted: true,
+      }
+    }
+
+    if (db.orderItem && typeof db.orderItem.findMany === "function") {
+      const linkedItems = await db.orderItem.findMany({
+        where: { productId: existing.id },
+        include: { order: true },
+      })
+
+      const hasActiveOrders = Array.isArray(linkedItems)
+        ? linkedItems.some((item: any) => {
+            if (!item?.order) return false
+            const s = String(item.order.status || "").toLowerCase()
+            return s !== "completed" && s !== "cancelled" && s !== "delivered" && s !== "refunded"
+          })
+        : false
+
+      if (hasActiveOrders) {
+        throw new Error(
+          "Cannot delete product: It is linked to active (pending or processing) orders."
+        )
+      }
+    }
+
+    const activeSkus = await collectActiveSkus(existing.id, metaStore)
+    const deletedSlug = `${DELETED_SLUG_PREFIX}${existing.id}-${Date.now()}`
+    const deletedAt = new Date().toISOString()
+
+    // Always soft-delete to strictly preserve Product.id, OrderItem references,
+    // historical orders, payment records, and ProductVariant history while releasing SKUs.
+    const deletedProduct = await db.product.update({
+      where: { id: existing.id },
+      data: {
+        isActive: false,
+        isFeatured: false,
+        isBestSeller: false,
+        slug: deletedSlug,
+      },
+    })
+
+    const currentMeta = metaStore.products[existing.id] || {}
+    pruneOrphanedMetadata(metaStore, activeSkus.existingProductIds)
+    metaStore.products[existing.id] = {
+      ...currentMeta,
+      deletedAt,
+      deletedOriginalSlug: currentMeta.deletedOriginalSlug || existing.slug,
+      deletedPreviousFeatured: Boolean(existing.isFeatured),
+      deletedPreviousBestSeller: Boolean(existing.isBestSeller),
+    }
+    await saveCatalogMetadata(metaStore)
+
+    const formatted = await formatProductForAdmin(deletedProduct, metaStore)
+    return {
+      success: true,
+      product: formatted,
+      previousSlug: existing.slug,
+      category: existing.category,
+      alreadyDeleted: false,
+    }
+  }
+
+  async function restoreProduct(productId: string) {
+    if (!productId) {
+      throw new Error("Product ID is required.")
+    }
+
+    const existing = await db.product.findUnique({
+      where: { id: productId },
+    })
+
+    if (!existing) {
+      throw new Error("Product not found.")
+    }
+
+    const metaStore = await getCatalogMetadata()
+    if (!isSoftDeletedSlug(existing.slug)) {
+      const formatted = await formatProductForAdmin(existing, metaStore)
+      return {
+        success: true,
+        product: formatted,
+        alreadyActive: true,
+        restoredAsInactiveDueToSkuConflict: false,
+        skuConflictMessage: null as string | null,
+      }
+    }
+
+    const currentMeta = metaStore.products[existing.id] || {}
+    const preferredSlug =
+      currentMeta.deletedOriginalSlug && !isSoftDeletedSlug(currentMeta.deletedOriginalSlug)
+        ? currentMeta.deletedOriginalSlug
+        : slugifyProductName(existing.name, existing.id)
+
+    let restoredSlug = preferredSlug
+    if (db.product && typeof db.product.findUnique === "function") {
+      const slugMatch = await db.product.findUnique({ where: { slug: preferredSlug } })
+      if (slugMatch && slugMatch.id !== existing.id) {
+        restoredSlug = `${preferredSlug}-${Date.now().toString().slice(-4)}`
+      }
+    }
+
+    const activeSkus = await collectActiveSkus(existing.id, metaStore)
+    const ownSkus = await collectProductOwnSkus(existing.id, restoredSlug, metaStore)
+
+    let conflict: { sku: string; owner: ActiveSkuOwner } | null = null
+    for (const ownSku of ownSkus) {
+      const owner = activeSkus.skuOwners.get(ownSku.toLowerCase())
+      if (owner) {
+        conflict = { sku: ownSku, owner }
+        break
+      }
+    }
+
+    const restoredActive = !conflict
+    const skuConflictMessage = conflict
+      ? `"${existing.name}" was restored as Inactive because SKU "${conflict.sku}" is currently assigned to active product "${conflict.owner.productName}". Edit its SKU before activating.`
+      : null
+
+    const restoredProduct = await db.product.update({
+      where: { id: existing.id },
+      data: {
+        slug: restoredSlug,
+        isActive: restoredActive,
+        isFeatured: restoredActive ? Boolean(currentMeta.deletedPreviousFeatured) : false,
+        isBestSeller: restoredActive ? Boolean(currentMeta.deletedPreviousBestSeller) : false,
+      },
+    })
+
+    const nextMeta: ProductExtendedMeta = { ...currentMeta }
+    delete nextMeta.deletedAt
+    delete nextMeta.deletedOriginalSlug
+    delete nextMeta.deletedPreviousFeatured
+    delete nextMeta.deletedPreviousBestSeller
+
+    pruneOrphanedMetadata(metaStore, activeSkus.existingProductIds)
+    metaStore.products[existing.id] = nextMeta
+    await saveCatalogMetadata(metaStore)
+
+    const formatted = await formatProductForAdmin(restoredProduct, metaStore)
+    return {
+      success: true,
+      product: formatted,
+      alreadyActive: false,
+      restoredAsInactiveDueToSkuConflict: Boolean(conflict),
+      skuConflictMessage,
     }
   }
 
@@ -838,6 +1231,8 @@ export function createAdminProductService(db: any) {
     updateProduct,
     updateInventory,
     setProductStatus,
+    softDeleteProduct,
+    restoreProduct,
     setGlobalLowStockThreshold,
   }
 }

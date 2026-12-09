@@ -7,6 +7,62 @@
 export const UNLIMITED_STOCK_SENTINEL = -1
 export const DEFAULT_LOW_STOCK_THRESHOLD = 3
 export const CATALOG_METADATA_SETTINGS_ID = "product_catalog_meta"
+export const DELETED_SLUG_PREFIX = "deleted-"
+
+/**
+ * Returns true when a product slug indicates a soft-deleted product.
+ */
+export function isSoftDeletedSlug(slug?: string | null): boolean {
+  return String(slug || "").trim().toLowerCase().startsWith(DELETED_SLUG_PREFIX)
+}
+
+/**
+ * Translates raw runtime, React, Next.js Server Action, or Prisma errors into
+ * clear, actionable user-facing validation messages for the Admin panel.
+ */
+export function formatAdminErrorMessage(
+  rawError: unknown,
+  fallback = "Unable to complete the request. Please review the form and try again."
+): string {
+  const rawMessage =
+    typeof rawError === "string"
+      ? rawError
+      : rawError && typeof rawError === "object"
+      ? String((rawError as any).error || (rawError as any).message || "")
+      : ""
+
+  const trimmed = rawMessage.trim()
+  if (!trimmed) return fallback
+
+  // Translate Prisma error codes cleanly if they ever bubble up
+  const prismaCode =
+    rawError && typeof rawError === "object" ? String((rawError as any).code || "") : ""
+  if (prismaCode === "P2002" || /Unique constraint failed/i.test(trimmed)) {
+    if (/slug/i.test(trimmed)) {
+      return "A product with a conflicting URL slug already exists. Please try saving again."
+    }
+    if (/sku/i.test(trimmed)) {
+      return "This SKU is already assigned to another active product. Please enter a unique SKU."
+    }
+    return "A conflicting record already exists. Please verify your unique fields (such as SKU) and try again."
+  }
+  if (prismaCode === "P2025") {
+    return "The product record could not be found. Refresh the page and try again."
+  }
+
+  // Never expose minified React errors, Next.js server digest placeholders, or raw Prisma/SQL traces
+  if (
+    /Minified React error #\d+/i.test(trimmed) ||
+    /An error occurred in the Server Components render/i.test(trimmed) ||
+    /NEXT_REDIRECT|NEXT_NOT_FOUND/i.test(trimmed) ||
+    /Invalid `prisma\.|PrismaClient(Known|Unknown|Validation|Initialization|RustPanic)/i.test(trimmed) ||
+    /ConnectorError|QueryError|ECONNREFUSED|ETIMEDOUT/i.test(trimmed)
+  ) {
+    return fallback
+  }
+
+  return trimmed
+}
 
 export type StockMode = "limited" | "unlimited"
 
@@ -133,6 +189,10 @@ export interface ProductExtendedMeta {
   hasVariants?: boolean
   variantType?: VariantType
   variants?: ProductVariantRecord[]
+  deletedAt?: string
+  deletedOriginalSlug?: string
+  deletedPreviousFeatured?: boolean
+  deletedPreviousBestSeller?: boolean
 }
 
 export interface VariantSkuSelection {
@@ -684,6 +744,7 @@ export function validateAndNormalizeVariants(
   options?: {
     slug?: string | null
     existingExternalSkus?: Set<string>
+    existingExternalSkuOwners?: Map<string, { productName: string; sku: string }>
   }
 ): ProductVariantRecord[] {
   let list: ProductVariantInput[] = []
@@ -766,7 +827,15 @@ export function validateAndNormalizeVariants(
         throw new Error(`Duplicate variant SKU "${cleanSku}" on Variant #${rowNum} ("${size}"). Each variant must have a unique SKU.`)
       }
       if (externalSkus.has(skuKey)) {
-        throw new Error(`Duplicate variant SKU "${cleanSku}" on Variant #${rowNum} ("${size}") is already assigned to another product.`)
+        const owner = options?.existingExternalSkuOwners?.get(skuKey)
+        if (owner?.productName) {
+          throw new Error(
+            `Variant #${rowNum} ("${size}") SKU "${cleanSku}" is already assigned to active product "${owner.productName}". Please enter a unique SKU or update the existing product.`
+          )
+        }
+        throw new Error(
+          `Duplicate variant SKU "${cleanSku}" on Variant #${rowNum} ("${size}") is already assigned to another active product.`
+        )
       }
       seenSkus.add(skuKey)
     }

@@ -7,6 +7,7 @@ export default async function PromotionsPage() {
   })
   
   const products = await db.product.findMany({
+    where: { NOT: { slug: { startsWith: "deleted-" } } },
     select: {
       id: true,
       name: true,

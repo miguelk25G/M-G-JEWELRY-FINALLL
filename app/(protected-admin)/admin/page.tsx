@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic"
 export default async function AdminDashboard() {
   const whiteGloveService = createWhiteGloveService(db)
   const [productCount, orderCount, totalRevenueArr, whiteGloveSummary] = await Promise.all([
-    db.product.count(),
+    db.product.count({ where: { NOT: { slug: { startsWith: "deleted-" } } } }),
     db.order.count(),
     db.order.aggregate({ _sum: { total: true }, where: { status: "Completed" } }),
     whiteGloveService.listRequests({ sortOrder: "desc" }),

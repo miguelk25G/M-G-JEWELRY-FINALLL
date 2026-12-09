@@ -62,20 +62,25 @@ import {
   RefreshCw,
   Check,
   SlidersHorizontal,
+  RotateCcw,
+  Archive,
 } from "lucide-react"
 import {
   deleteProductAction,
+  restoreProductAction,
   toggleProductStatusAction,
   updateLowStockThresholdAction,
   updateProductAction,
   updateProductInventoryAction,
   uploadProductImagesAction,
+  type ProductFormErrorField,
 } from "@/lib/actions/products"
 import {
   DEFAULT_LOW_STOCK_THRESHOLD,
   type ProductVariantRecord,
   type StockMode,
   type VariantType,
+  formatAdminErrorMessage,
   formatCategoryLabel,
   getAdminStockDisplay,
 } from "@/lib/inventory"
@@ -137,6 +142,9 @@ export type AdminProductItem = {
   images?: string[]
   image: string
   isActive: boolean
+  isDeleted?: boolean
+  deletedAt?: string | null
+  originalSlug?: string | null
   isFeatured?: boolean
   isBestSeller?: boolean
   status: string
@@ -174,17 +182,21 @@ const QUICK_STOCK_PRESETS = [1, 2, 5, 10, 25]
 
 export function ProductsClient({
   initialProducts,
+  initialDeletedProducts = [],
   initialLowStockThreshold = DEFAULT_LOW_STOCK_THRESHOLD,
   categories = [],
   collections = [],
 }: {
   initialProducts: AdminProductItem[]
+  initialDeletedProducts?: AdminProductItem[]
   initialLowStockThreshold?: number
   categories?: AdminCategoryOption[]
   collections?: SelectableCollectionOption[]
 }) {
   const router = useRouter()
   const [products, setProducts] = useState<AdminProductItem[]>(initialProducts)
+  const [deletedProducts, setDeletedProducts] = useState<AdminProductItem[]>(initialDeletedProducts)
+  const [viewTab, setViewTab] = useState<"catalog" | "deleted">("catalog")
   const [searchQuery, setSearchQuery] = useState("")
   const [categoryFilter, setCategoryFilter] = useState("all")
   const [collectionFilter, setCollectionFilter] = useState("all")
@@ -205,6 +217,10 @@ export function ProductsClient({
   useEffect(() => {
     setProducts(initialProducts)
   }, [initialProducts])
+
+  useEffect(() => {
+    setDeletedProducts(initialDeletedProducts)
+  }, [initialDeletedProducts])
 
   useEffect(() => {
     setLowStockThreshold(initialLowStockThreshold)
@@ -302,10 +318,16 @@ export function ProductsClient({
         )
         router.refresh()
       } else {
-        toast.error(res.error || "Failed to update product status.", { id: toastId })
+        toast.error(
+          formatAdminErrorMessage(res.error, "Failed to update product status."),
+          { id: toastId }
+        )
       }
-    } catch {
-      toast.error("Failed to communicate with server.", { id: toastId })
+    } catch (err) {
+      toast.error(
+        formatAdminErrorMessage(err, "Failed to communicate with server."),
+        { id: toastId }
+      )
     } finally {
       setBusyProductId(null)
     }
@@ -320,18 +342,83 @@ export function ProductsClient({
       const res = await deleteProductAction(target.id)
       if (res && res.success) {
         setProducts((prev) => prev.filter((p) => p.id !== target.id))
+        if (res.product) {
+          setDeletedProducts((prev) => [
+            res.product as AdminProductItem,
+            ...prev.filter((p) => p.id !== target.id),
+          ])
+        }
         setDeletingProduct(null)
-        toast.success(`"${target.name}" deleted successfully.`, { id: toastId })
+        toast.success(
+          `"${target.name}" deleted. Its SKU has been released and historical orders are preserved.`,
+          { id: toastId }
+        )
         router.refresh()
       } else {
-        toast.error(res?.error || "Failed to delete product.", { id: toastId })
+        toast.error(
+          formatAdminErrorMessage(res?.error, "Failed to delete product."),
+          { id: toastId }
+        )
       }
-    } catch {
-      toast.error("Failed to communicate with server.", { id: toastId })
+    } catch (err) {
+      toast.error(
+        formatAdminErrorMessage(err, "Failed to communicate with server."),
+        { id: toastId }
+      )
     } finally {
       setBusyProductId(null)
     }
   }
+
+  const handleRestoreProduct = async (
+    product: AdminProductItem,
+    openEditAfterRestore = false
+  ) => {
+    setBusyProductId(product.id)
+    const toastId = toast.loading(`Restoring "${product.name}"...`)
+    try {
+      const res = await restoreProductAction(product.id)
+      if (res && res.success && res.product) {
+        const restored = res.product as AdminProductItem
+        setDeletedProducts((prev) => prev.filter((p) => p.id !== product.id))
+        setProducts((prev) => [restored, ...prev.filter((p) => p.id !== restored.id)])
+        setViewTab("catalog")
+
+        if (res.restoredAsInactiveDueToSkuConflict && res.skuConflictMessage) {
+          toast.warning(res.skuConflictMessage, { id: toastId, duration: 8000 })
+        } else {
+          toast.success(`"${restored.name}" restored successfully.`, { id: toastId })
+        }
+
+        if (openEditAfterRestore) {
+          setEditingProduct(restored)
+        }
+        router.refresh()
+      } else {
+        toast.error(
+          formatAdminErrorMessage(res?.error, "Failed to restore product."),
+          { id: toastId }
+        )
+      }
+    } catch (err) {
+      toast.error(
+        formatAdminErrorMessage(err, "Failed to communicate with server."),
+        { id: toastId }
+      )
+    } finally {
+      setBusyProductId(null)
+    }
+  }
+
+  const filteredDeletedProducts = deletedProducts.filter((product) => {
+    const q = searchQuery.toLowerCase().trim()
+    if (!q) return true
+    return (
+      product.name.toLowerCase().includes(q) ||
+      product.sku.toLowerCase().includes(q) ||
+      product.category.toLowerCase().includes(q)
+    )
+  })
 
   const handleProductUpdated = (updated: AdminProductItem) => {
     setProducts((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
@@ -457,7 +544,165 @@ export function ProductsClient({
         </div>
       )}
 
-      {/* Products Table Card */}
+      {/* Catalog vs Deleted View Toggle */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex items-center rounded-lg border border-border bg-card p-1 gap-1">
+          <button
+            type="button"
+            onClick={() => setViewTab("catalog")}
+            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+              viewTab === "catalog"
+                ? "bg-foreground text-background"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Catalog ({products.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewTab("deleted")}
+            className={`px-3 py-1.5 rounded-md text-sm font-medium transition-colors inline-flex items-center gap-1.5 ${
+              viewTab === "deleted"
+                ? "bg-foreground text-background"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Archive className="h-3.5 w-3.5" />
+            Deleted ({deletedProducts.length})
+          </button>
+        </div>
+
+        {viewTab === "catalog" && deletedProducts.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setViewTab("deleted")}
+            className="text-xs text-muted-foreground hover:text-foreground underline underline-offset-4"
+          >
+            {deletedProducts.length} deleted product{deletedProducts.length === 1 ? "" : "s"} available to restore
+          </button>
+        )}
+      </div>
+
+      {viewTab === "deleted" ? (
+        <Card>
+          <CardHeader className="space-y-3">
+            <div className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
+              Deleted products are hidden from the storefront, their SKUs are released so they never block new products, and historical order &amp; payment references remain preserved. Restore any product below to return it to your catalog and edit it.
+            </div>
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <Input
+                placeholder="Search deleted products by name, SKU, or category..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="pl-9"
+              />
+            </div>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Product</TableHead>
+                  <TableHead>Previous SKU</TableHead>
+                  <TableHead>Category</TableHead>
+                  <TableHead>Price</TableHead>
+                  <TableHead>Deleted</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filteredDeletedProducts.length === 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
+                      {deletedProducts.length === 0
+                        ? "No deleted products. Products you delete will appear here so you can restore them anytime."
+                        : "No deleted products match your search."}
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  filteredDeletedProducts.map((product) => {
+                    const isBusy = busyProductId === product.id
+                    return (
+                      <TableRow key={product.id}>
+                        <TableCell>
+                          <div className="flex items-center gap-3">
+                            <div className="relative h-10 w-10 rounded-lg overflow-hidden bg-muted shrink-0 border border-border/50 opacity-75">
+                              <Image
+                                src={product.image || "/placeholder.svg"}
+                                alt={product.name}
+                                fill
+                                className="object-cover"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-medium line-clamp-1">{product.name}</p>
+                              <p className="text-xs text-muted-foreground line-clamp-1">
+                                {[product.material || product.karat, product.metalColor || product.metalType]
+                                  .filter(Boolean)
+                                  .join(" • ")}
+                              </p>
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-muted-foreground font-mono text-xs max-w-[200px] break-words [overflow-wrap:anywhere] whitespace-normal">
+                          {product.sku ||
+                            (product.hasVariants && product.variants?.length
+                              ? `${product.variants.length} variant SKUs`
+                              : "—")}
+                        </TableCell>
+                        <TableCell className="capitalize">
+                          {product.categoryLabel || formatCategoryLabel(product.category)}
+                        </TableCell>
+                        <TableCell className="font-medium">
+                          {formatPrice(product.price)}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {product.deletedAt
+                            ? new Date(product.deletedAt).toLocaleDateString("en-US", {
+                                month: "short",
+                                day: "numeric",
+                                year: "numeric",
+                              })
+                            : "Deleted"}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isBusy}
+                              onClick={() => handleRestoreProduct(product, false)}
+                            >
+                              {isBusy ? (
+                                <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3.5 w-3.5 mr-1.5" />
+                              )}
+                              Restore
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={isBusy}
+                              onClick={() => handleRestoreProduct(product, true)}
+                            >
+                              <Pencil className="h-3.5 w-3.5 mr-1.5" />
+                              Restore &amp; Edit
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })
+                )}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      ) : (
+      /* Products Table Card */
       <Card>
         <CardHeader>
           <div className="flex flex-col sm:flex-row gap-3">
@@ -728,6 +973,7 @@ export function ProductsClient({
           </Table>
         </CardContent>
       </Card>
+      )}
 
       {/* 1. Edit Product Modal */}
       <EditProductDialog
@@ -766,7 +1012,7 @@ export function ProductsClient({
               <span className="font-semibold text-foreground">
                 "{deletingProduct?.name}"
               </span>
-              ? This action will remove the product from the storefront catalog.
+              ? The product will be hidden from the storefront, its SKU will be released for reuse, historical orders &amp; payment references will be preserved, and you can restore it anytime from the Deleted tab.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -851,9 +1097,11 @@ function EditProductDialog({
   const [replacingIndex, setReplacingIndex] = useState<number | null>(null)
   const [isSaving, setIsSaving] = useState(false)
   const [errorMsg, setErrorMsg] = useState("")
+  const [errorField, setErrorField] = useState<ProductFormErrorField | null>(null)
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const replaceInputRef = useRef<HTMLInputElement | null>(null)
+  const errorBannerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     if (!product) return
@@ -924,6 +1172,7 @@ function EditProductDialog({
     }
 
     setErrorMsg("")
+    setErrorField(null)
   }, [product])
 
   const handleAddFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1019,9 +1268,11 @@ function EditProductDialog({
     e.preventDefault()
     if (!product) return
     setErrorMsg("")
+    setErrorField(null)
 
     if (!name.trim()) {
       setErrorMsg("Product name is required.")
+      setErrorField("name")
       return
     }
     if (!description.trim()) {
@@ -1122,14 +1373,27 @@ function EditProductDialog({
         })
         onSaved(res.product as AdminProductItem)
       } else {
-        const msg = res.error || "Failed to save product changes."
+        const msg = formatAdminErrorMessage(
+          res.error,
+          "Failed to save product changes. Please review your entries and try again."
+        )
         setErrorMsg(msg)
+        setErrorField((res as any)?.field ?? null)
         toast.error(msg, { id: toastId })
+        requestAnimationFrame(() => {
+          errorBannerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })
+        })
       }
     } catch (err: any) {
-      const msg = String(err?.message || "Failed to communicate with server.")
+      const msg = formatAdminErrorMessage(
+        err,
+        "Unable to save changes due to a server error. Your form entries have been preserved."
+      )
       setErrorMsg(msg)
       toast.error(msg, { id: toastId })
+      requestAnimationFrame(() => {
+        errorBannerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })
+      })
     } finally {
       setIsSaving(false)
     }
@@ -1164,8 +1428,12 @@ function EditProductDialog({
 
         <form onSubmit={handleSave} className="px-6 py-5 space-y-6">
           {errorMsg && (
-            <div className="p-3 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-sm flex items-center gap-2">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
+            <div
+              ref={errorBannerRef}
+              role="alert"
+              className="p-3 rounded-lg border border-red-500/40 bg-red-500/10 text-red-400 text-sm flex items-start gap-2"
+            >
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
           )}
@@ -1203,9 +1471,14 @@ function EditProductDialog({
                 <Input
                   id="edit-sku"
                   value={sku}
-                  onChange={(e) => setSku(e.target.value)}
+                  onChange={(e) => {
+                    setSku(e.target.value)
+                    if (errorField === "sku") setErrorField(null)
+                  }}
                   placeholder="e.g. MG-CHAIN-14K (leave empty if none)"
-                  className="font-mono text-sm"
+                  className={`font-mono text-sm ${
+                    errorField === "sku" ? "border-red-500 focus-visible:ring-red-500" : ""
+                  }`}
                 />
               </div>
               <div className="space-y-2">
@@ -2062,12 +2335,12 @@ function ManageInventoryDialog({
         })
         onSaved(updated)
       } else {
-        const msg = res.error || "Failed to update inventory."
+        const msg = formatAdminErrorMessage(res.error, "Failed to update inventory.")
         setErrorMsg(msg)
         toast.error(msg, { id: toastId })
       }
     } catch (err: any) {
-      const msg = String(err?.message || "Failed to communicate with server.")
+      const msg = formatAdminErrorMessage(err, "Failed to communicate with server.")
       setErrorMsg(msg)
       toast.error(msg, { id: toastId })
     } finally {
