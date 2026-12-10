@@ -29,6 +29,7 @@ import {
   validateAndNormalizeVariants,
 } from "@/lib/inventory"
 import { createCollectionService } from "@/lib/catalog-taxonomy"
+import { normalizeStoneTypeInput } from "@/lib/gemstones"
 
 export interface UpdateProductInput {
   id: string
@@ -634,7 +635,7 @@ export function createAdminProductService(db: any) {
     const metalColorStr = String(
       input.metalColor ?? input.metalType ?? "Yellow Gold"
     ).trim()
-    const stoneTypeStr = String(input.stoneType ?? "none").trim() || "none"
+    const stoneTypeStr = normalizeStoneTypeInput(input.stoneType)
 
     const cleanSku = resolveRealProductSku(input.sku, finalSlug) || undefined
     if (isActive && cleanSku && activeSkus.skuSet.has(cleanSku.toLowerCase())) {
@@ -819,7 +820,10 @@ export function createAdminProductService(db: any) {
     const metalColorStr = String(
       input.metalColor ?? input.metalType ?? existing.metalType ?? "Yellow Gold"
     ).trim()
-    const stoneTypeStr = String(input.stoneType ?? existing.stoneType ?? "none").trim() || "none"
+    const stoneTypeStr =
+      input.stoneType !== undefined
+        ? normalizeStoneTypeInput(input.stoneType)
+        : normalizeStoneTypeInput(existing.stoneType)
 
     const rawSku = input.sku !== undefined ? input.sku : currentMeta.sku
     const cleanSku = resolveRealProductSku(rawSku, existing.slug) || undefined

@@ -85,6 +85,12 @@ import {
   getAdminStockDisplay,
 } from "@/lib/inventory"
 import {
+  STONE_TYPE_PRESETS,
+  doesStoneTypeMatchPreset,
+  isNoStoneType,
+  normalizeStoneTypeInput,
+} from "@/lib/gemstones"
+import {
   ProductVariantsEditor,
   type VariantDraftRow,
   validateVariantDrafts,
@@ -170,12 +176,6 @@ const METAL_COLOR_PRESETS = [
   "Two-Tone Gold",
   "Platinum",
   "Sterling Silver",
-]
-
-const STONE_TYPE_OPTIONS = [
-  { value: "none", label: "None (Solid Metal)" },
-  { value: "natural", label: "Natural Diamond" },
-  { value: "lab", label: "Lab-Grown Diamond" },
 ]
 
 const QUICK_STOCK_PRESETS = [1, 2, 5, 10, 25]
@@ -1117,7 +1117,9 @@ function EditProductDialog({
     setComparePrice(product.comparePrice ? String(product.comparePrice) : "")
     setMaterial(product.material || product.karat || "14K")
     setMetalColor(product.metalColor || product.metalType || "Yellow Gold")
-    setStoneType(product.stoneType || "none")
+    setStoneType(
+      isNoStoneType(product.stoneType) ? "None" : String(product.stoneType).trim()
+    )
     setWeight(product.weight !== null && product.weight !== undefined ? String(product.weight) : "")
     setLength(product.length !== null && product.length !== undefined ? String(product.length) : "")
     setSizesList(Array.isArray(product.sizes) ? [...product.sizes] : [])
@@ -1351,7 +1353,7 @@ function EditProductDialog({
         karat: material.trim(),
         metalColor: metalColor.trim(),
         metalType: metalColor.trim(),
-        stoneType,
+        stoneType: normalizeStoneTypeInput(stoneType),
         weight: hasVariants ? undefined : (weight.trim() ? Number(weight) : null),
         length: length.trim() ? Number(length) : null,
         sizes: finalSizes,
@@ -1831,18 +1833,28 @@ function EditProductDialog({
 
               <div className="space-y-2">
                 <Label htmlFor="edit-stoneType">Stone Type</Label>
-                <select
+                <Input
                   id="edit-stoneType"
                   value={stoneType}
                   onChange={(e) => setStoneType(e.target.value)}
-                  className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                >
-                  {STONE_TYPE_OPTIONS.map((s) => (
-                    <option key={s.value} value={s.value}>
-                      {s.label}
-                    </option>
+                  placeholder="e.g. Natural Emerald, Natural Diamond, Emerald & Diamond..."
+                />
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {STONE_TYPE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setStoneType(preset)}
+                      className={`text-[11px] px-2 py-0.5 rounded border transition-colors ${
+                        doesStoneTypeMatchPreset(stoneType, preset)
+                          ? "border-foreground bg-foreground text-background"
+                          : "border-border text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {preset}
+                    </button>
                   ))}
-                </select>
+                </div>
               </div>
             </div>
 

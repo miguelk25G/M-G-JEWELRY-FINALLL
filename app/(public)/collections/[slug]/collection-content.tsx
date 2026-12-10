@@ -24,6 +24,7 @@ import { ProductCard } from '@/components/product/product-card'
 import { useTranslation } from '@/i18n/locale-context'
 import { cn } from '@/lib/utils'
 import { formatCategoryLabel } from '@/lib/inventory'
+import { formatGemstoneDisplay, getCanonicalStoneFilterKey } from '@/lib/gemstones'
 import type { ProductShowcaseBadge } from '@/lib/best-sellers'
 
 interface Product {
@@ -75,7 +76,6 @@ interface CollectionContentProps {
 }
 
 const metalTypes = ['all', 'gold', 'silver', 'platinum']
-const stoneTypes = ['all', 'natural', 'lab', 'none']
 
 export function CollectionContent({
   collection,
@@ -135,6 +135,33 @@ export function CollectionContent({
 
   const showCategoryFilter = !hideCategoryFilter && categoryOptions.length > 2
 
+  const stoneOptions = useMemo(() => {
+    const map = new Map<string, string>()
+    let hasNoStone = false
+    for (const p of products) {
+      const key = getCanonicalStoneFilterKey(p.stoneType)
+      if (key === 'none') {
+        hasNoStone = true
+        continue
+      }
+      if (!map.has(key)) {
+        const display = formatGemstoneDisplay(p.stoneType, locale)
+        if (display) map.set(key, display)
+      }
+    }
+    const opts = [
+      { value: 'all', label: t('common.all') },
+      ...Array.from(map.entries()).map(([value, label]) => ({ value, label })),
+    ]
+    if (hasNoStone) {
+      opts.push({
+        value: 'none',
+        label: locale === 'es' ? 'Sin piedra' : 'No Stone',
+      })
+    }
+    return opts
+  }, [products, locale, t])
+
   // Filter products
   let filteredProducts = [...products]
 
@@ -150,7 +177,7 @@ export function CollectionContent({
   }
   if (filterStone !== 'all') {
     filteredProducts = filteredProducts.filter(
-      (p) => (p.stoneType || '').toLowerCase() === filterStone.toLowerCase()
+      (p) => getCanonicalStoneFilterKey(p.stoneType) === filterStone.toLowerCase()
     )
   }
 
@@ -316,10 +343,7 @@ export function CollectionContent({
                   />
                   <FilterGroup
                     label={t('search.stone')}
-                    options={stoneTypes.map((s) => ({
-                      value: s,
-                      label: s === 'all' ? t('common.all') : formatCategoryLabel(s),
-                    }))}
+                    options={stoneOptions}
                     value={filterStone}
                     onChange={setFilterStone}
                   />

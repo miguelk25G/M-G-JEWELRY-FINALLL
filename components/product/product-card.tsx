@@ -13,6 +13,7 @@ import { useCartStore } from '@/lib/store/cart-store'
 import { useTranslation } from '@/i18n/locale-context'
 import { formatPrice } from '@/lib/format'
 import { getStorefrontStockState, parseImagesList, parseStringList } from '@/lib/inventory'
+import { formatGemstoneDisplay } from '@/lib/gemstones'
 import type { ProductShowcaseBadge } from '@/lib/best-sellers'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -208,7 +209,12 @@ export function ProductCard({ product, className }: ProductCardProps) {
           </div>
           <p className="text-xs text-muted-foreground capitalize">
             {product.karat} {product.metalType}
-            {product.stoneType !== 'none' && ` • ${product.stoneType} ${locale === 'es' ? 'diamante' : 'diamond'}`}
+            {(() => {
+              const stoneDisplay = formatGemstoneDisplay(product.stoneType, locale)
+              return stoneDisplay ? (
+                <span className="normal-case"> • {stoneDisplay}</span>
+              ) : null
+            })()}
           </p>
         </div>
       </Link>

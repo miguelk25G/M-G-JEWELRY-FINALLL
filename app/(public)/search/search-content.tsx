@@ -14,6 +14,7 @@ import {
 import { ProductCard } from '@/components/product/product-card'
 import { useTranslation } from '@/i18n/locale-context'
 import { formatCategoryLabel } from '@/lib/inventory'
+import { formatGemstoneDisplay } from '@/lib/gemstones'
 
 interface SearchCategoryOption {
   slug: string
@@ -78,7 +79,10 @@ export function SearchContent({
           p.nameEs?.toLowerCase().includes(lowerQuery) ||
           p.category.toLowerCase().includes(lowerQuery) ||
           p.metalType.toLowerCase().includes(lowerQuery) ||
-          p.collectionNames?.toLowerCase().includes(lowerQuery)
+          p.collectionNames?.toLowerCase().includes(lowerQuery) ||
+          (p.stoneType && String(p.stoneType).toLowerCase().includes(lowerQuery)) ||
+          (formatGemstoneDisplay(p.stoneType, 'en') || '').toLowerCase().includes(lowerQuery) ||
+          (formatGemstoneDisplay(p.stoneType, 'es') || '').toLowerCase().includes(lowerQuery)
       )
     }
 

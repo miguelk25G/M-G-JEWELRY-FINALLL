@@ -18,6 +18,7 @@ import {
   type SelectableCollectionOption,
 } from "@/components/admin/collections-multi-select"
 import { formatAdminErrorMessage, type VariantType } from "@/lib/inventory"
+import { STONE_TYPE_PRESETS, doesStoneTypeMatchPreset, normalizeStoneTypeInput } from "@/lib/gemstones"
 import { Loader2, ArrowLeft, UploadCloud, Infinity as InfinityIcon, Check, AlertTriangle } from "lucide-react"
 import { toast } from "sonner"
 
@@ -52,7 +53,7 @@ export function NewProductClient({
   const [descriptionEs, setDescriptionEs] = useState("")
   const [metalColor, setMetalColor] = useState("Yellow Gold")
   const [material, setMaterial] = useState("14K")
-  const [stoneType, setStoneType] = useState("none")
+  const [stoneType, setStoneType] = useState("None")
   const [price, setPrice] = useState("")
   const [comparePrice, setComparePrice] = useState("")
   const [weight, setWeight] = useState("")
@@ -137,7 +138,7 @@ export function NewProductClient({
       formData.set("descriptionEs", descriptionEs.trim())
       formData.set("metalColor", metalColor.trim() || "Yellow Gold")
       formData.set("material", material.trim())
-      formData.set("stoneType", stoneType.trim() || "none")
+      formData.set("stoneType", normalizeStoneTypeInput(stoneType))
       formData.set("price", price)
       formData.set("comparePrice", comparePrice)
       formData.set("weight", weight)
@@ -358,8 +359,24 @@ export function NewProductClient({
                   name="stoneType"
                   value={stoneType}
                   onChange={(e) => setStoneType(e.target.value)}
-                  placeholder="none, natural, lab"
+                  placeholder="e.g. Natural Emerald, Natural Diamond, Emerald & Diamond..."
                 />
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {STONE_TYPE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setStoneType(preset)}
+                      className={`text-[11px] px-2 py-0.5 rounded border transition-colors ${
+                        doesStoneTypeMatchPreset(stoneType, preset)
+                          ? "border-foreground bg-foreground text-background"
+                          : "border-border text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 

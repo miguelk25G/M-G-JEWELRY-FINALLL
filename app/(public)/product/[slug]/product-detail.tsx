@@ -22,6 +22,7 @@ import {
   resolveActiveProductSku,
   resolveRealProductSku,
 } from '@/lib/inventory'
+import { formatGemstoneDisplay } from '@/lib/gemstones'
 import type { ProductShowcaseBadge } from '@/lib/best-sellers'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
@@ -756,12 +757,15 @@ export function ProductDetail({ product, relatedProducts }: ProductDetailProps) 
                     <dd className="min-w-0 text-foreground uppercase break-words">{product.karat}</dd>
                   </>
                 )}
-                {product.stoneType && product.stoneType !== 'none' && (
-                  <>
-                    <dt className="text-muted-foreground">{t('product.stone')}</dt>
-                    <dd className="min-w-0 text-foreground capitalize break-words">{product.stoneType} Diamond</dd>
-                  </>
-                )}
+                {(() => {
+                  const stoneDisplay = formatGemstoneDisplay(product.stoneType, locale)
+                  return stoneDisplay ? (
+                    <>
+                      <dt className="text-muted-foreground">{t('product.stone')}</dt>
+                      <dd className="min-w-0 text-foreground break-words">{stoneDisplay}</dd>
+                    </>
+                  ) : null
+                })()}
                 {hasStructuredVariants ? (
                   <>
                     <dt className="text-muted-foreground">{selectedPrefixLabel}</dt>
